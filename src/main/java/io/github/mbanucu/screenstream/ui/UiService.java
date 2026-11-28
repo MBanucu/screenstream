@@ -57,6 +57,8 @@ public final class UiService extends AccessibilityService {
     private boolean readScheduled;
     private long lastReadAtMs;
     private long latestEventMs;
+    /** The event whose callback scheduled the pending read, if any. */
+    private UiEvent pendingEvent;
 
     private final Runnable readTask = new Runnable() {
         @Override
@@ -112,17 +114,59 @@ public final class UiService extends AccessibilityService {
             return;
         }
         long eventMs = event.getEventTime();
+        // The record copies event metadata only: no getRootInActiveWindow(), no
+        // node, no text. A tree read is the worker's job and a burst is coalesced
+        // into one, which is what keeps a scroll storm off this callback.
+        int type = event.getEventType();
+        UiEvent record = UI.events().append(
+                SystemClock.elapsedRealtimeNanos(),
+                eventMs,
+                type,
+                AccessibilityEvent.eventTypeToString(type),
+                text(event.getPackageName()),
+                text(event.getClassName()),
+                contentChanges(event.getContentChangeTypes()),
+                event.getWindowId());
         synchronized (scheduleLock) {
             latestEventMs = eventMs;
             if (readScheduled) {
-                // The pending read will already see the newest screen.
+                // The pending read will already see the newest screen. This
+                // record keeps snapshot 0: it was coalesced into that read.
                 return;
             }
             readScheduled = true;
+            pendingEvent = record;
             long now = SystemClock.uptimeMillis();
             long at = Math.max(now + QUIET_MS, lastReadAtMs + MIN_INTERVAL_MS);
             handler.postAtTime(readTask, at);
         }
+    }
+
+    /** The event's content-change mask as the names the wire shape carries. */
+    private static List<String> contentChanges(int types) {
+        if (types == 0) {
+            return Collections.emptyList();
+        }
+        List<String> names = new ArrayList<>();
+        if ((types & AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE) != 0) {
+            names.add("CONTENT_CHANGE_TYPE_SUBTREE");
+        }
+        if ((types & AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0) {
+            names.add("CONTENT_CHANGE_TYPE_TEXT");
+        }
+        if ((types & AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION) != 0) {
+            names.add("CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION");
+        }
+        if ((types & AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE) != 0) {
+            names.add("CONTENT_CHANGE_TYPE_PANE_TITLE");
+        }
+        if ((types & AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED) != 0) {
+            names.add("CONTENT_CHANGE_TYPE_PANE_APPEARED");
+        }
+        if ((types & AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED) != 0) {
+            names.add("CONTENT_CHANGE_TYPE_PANE_DISAPPEARED");
+        }
+        return names;
     }
 
     @Override
@@ -138,6 +182,10 @@ public final class UiService extends AccessibilityService {
             instance = null;
             current = null;
         }
+        synchronized (scheduleLock) {
+            pendingEvent = null;
+            readScheduled = false;
+        }
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }
@@ -151,20 +199,30 @@ public final class UiService extends AccessibilityService {
 
     /** The read the worker performs, and the one {@link UI#snapshot} performs. */
     UiSnapshot readNow(String window, boolean includeSystem) {
-        return readAndPublish(SystemClock.uptimeMillis(), window, includeSystem);
+        return readAndPublish(SystemClock.uptimeMillis(), window, includeSystem, null);
     }
 
     private void read() {
         long eventMs;
+        UiEvent caused;
         synchronized (scheduleLock) {
             readScheduled = false;
             lastReadAtMs = SystemClock.uptimeMillis();
             eventMs = latestEventMs;
+            caused = pendingEvent;
+            pendingEvent = null;
         }
-        readAndPublish(eventMs, "app", false);
+        // readAndPublish assigns the revision before it publishes, so a
+        // subscriber that asks the event ring from its callback sees the join.
+        readAndPublish(eventMs, "app", false, caused);
     }
 
     private UiSnapshot readAndPublish(long eventMs, String window, boolean includeSystem) {
+        return readAndPublish(eventMs, window, includeSystem, null);
+    }
+
+    private UiSnapshot readAndPublish(long eventMs, String window, boolean includeSystem,
+            UiEvent caused) {
         UiSnapshot snapshot;
         synchronized (readLock) {
             // The clock that a frame's timestamp uses; read before the tree so the
@@ -179,6 +237,11 @@ public final class UiService extends AccessibilityService {
             snapshot = new UiSnapshot(deviceNs, eventMs, REVISIONS.incrementAndGet(),
                     tree.screen, tree.rotation, tree.pkg, window, tree.root);
             current = snapshot;
+            if (caused != null) {
+                // The event that scheduled this read names the revision it
+                // produced; later events in the same burst keep the coalesced 0.
+                caused.snapshot(snapshot.revision);
+            }
         }
         UI.publish(snapshot);
         return snapshot;

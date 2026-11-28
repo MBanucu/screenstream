@@ -7,10 +7,15 @@ import android.os.SystemClock;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 import io.github.mbanucu.control.Args;
 import io.github.mbanucu.control.Reply;
+import io.github.mbanucu.screenstream.ui.UI;
+import io.github.mbanucu.screenstream.ui.UiEvent;
+import io.github.mbanucu.screenstream.ui.UiMethods;
+import io.github.mbanucu.screenstream.ui.UiSnapshot;
 
 /**
  * The stream's synchronous control surface, for a shell and for automation.
@@ -30,6 +35,12 @@ import io.github.mbanucu.control.Reply;
  *     --method start --extra port:i:0 --extra encoded_port:i:0
  * adb shell content call --uri content://io.github.mbanucu.screenstream.control \
  *     --method stop
+ * adb shell content call --uri content://io.github.mbanucu.screenstream.control \
+ *     --method ui --extra format:s:json
+ * adb shell content call --uri content://io.github.mbanucu.screenstream.control \
+ *     --method ui_events --extra n:i:32
+ * adb shell content call --uri content://io.github.mbanucu.screenstream.control \
+ *     --method ui_status
  * </pre>
  *
  * <p>The reply bundle is {@code code} (0 for a successful call, 400 for one that
@@ -47,9 +58,14 @@ import io.github.mbanucu.control.Reply;
  * device that would record a black frame instead of guessing.
  *
  * <p>The methods are {@code status}, {@code grant}, {@code start}, {@code stop},
- * {@code record} and {@code recording} (which ends the recording and writes its
- * index). {@code grant} changes nothing: the app-op is set by adb, not by an app
- * that has no shell identity.
+ * {@code record}, {@code recording}, and the UI trio {@code ui}, {@code
+ * ui_events} and {@code ui_status}. The UI methods never enable the
+ * accessibility service: with it off, {@code ui} says {@code state=failed} and
+ * {@code why=accessibility off}. {@code ui} writes the snapshot to a file and
+ * replies with its path, because the reply grammar cannot carry multi-line XML;
+ * {@code ui_events} serves at most the last 512 events, newest last.
+ * {@code grant} changes nothing: the app-op is set by adb, not by an app that
+ * has no shell identity.
  *
  * <p>Only adb shell, root, system and the app itself may call it; that gate, the
  * reply format and the escaping live in {@code io.github.mbanucu.control} (the
@@ -81,7 +97,7 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
 
     @Override
     protected String usage() {
-        return "status, grant, start, stop, record or recording";
+        return "status, grant, start, stop, record, recording, ui, ui_events or ui_status";
     }
 
     @Override
@@ -113,11 +129,64 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
                 synchronized (CONTROL) {
                     return stopRecording();
                 }
+            case "ui":
+            case "ui_events":
+            case "ui_status":
+                return ui().handle(method, extras);
             default:
                 // The base turns null into the same 400 unknown-method sentence
                 // this provider has always returned.
                 return null;
         }
+    }
+
+    /**
+     * The live UI source the methods read, in one place so the provider has no
+     * Android dependency in {@link UiMethods}.
+     */
+    private static final UiMethods.Source UI_SOURCE = new UiMethods.Source() {
+        @Override
+        public boolean available() {
+            return UI.available();
+        }
+
+        @Override
+        public UiSnapshot snapshot(String scope) {
+            return UI.snapshot(scope);
+        }
+
+        @Override
+        public UiSnapshot current() {
+            return UI.current();
+        }
+
+        @Override
+        public int eventCount() {
+            return UI.events().size();
+        }
+
+        @Override
+        public List<UiEvent> events(int limit, boolean since, long revision) {
+            return UI.events().recent(limit, since, revision);
+        }
+    };
+
+    /**
+     * The three UI methods over the app's own directories.
+     *
+     * <p>The default root is the external files directory when the device has
+     * one, so {@code adb pull} can read the snapshot without {@code run-as}; the
+     * internal files and both caches are allowed for an explicit {@code to}.
+     */
+    private UiMethods ui() {
+        Context context = getContext();
+        File internalFiles = context.getFilesDir();
+        File internalCache = context.getCacheDir();
+        File externalFiles = context.getExternalFilesDir(null);
+        File externalCache = context.getExternalCacheDir();
+        File root = externalFiles != null ? externalFiles : internalFiles;
+        return new UiMethods(UI_SOURCE, root,
+                internalFiles, internalCache, externalFiles, externalCache);
     }
 
     /**

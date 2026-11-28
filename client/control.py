@@ -41,7 +41,8 @@ from screenstream_client.control import (  # noqa: F401  (re-exported for caller
 )
 
 AUTHORITY = "content://io.github.mbanucu.screenstream.control"
-METHODS = ("status", "grant", "start", "stop", "record", "recording")
+METHODS = ("status", "grant", "start", "stop", "record", "recording",
+           "ui", "ui_events", "ui_status")
 
 # grant=yes means a projection would start without a dialog; no means it asks;
 # unknown means the platform could not be asked. Absent is unknown too.

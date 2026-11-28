@@ -156,10 +156,21 @@ has no `token` method.
 | `stop` | — | final state; `recording_file` when a recording was being written |
 | `record` | — | the open recording's path in `recording` |
 | `recording` | — | ends the recording, waits for the index, adds `recording_file` |
+| `ui` | `format`, `to`, `scope` | `state=ok`, `format`, `device_ns`, `revision`, `bytes`, `path`; `state=failed` + `why=accessibility off` when the service is off, and `error=refused:` for a `to` outside the app's own files/cache |
+| `ui_events` | `n`, `since` | one `event=<json>` line per accessibility event, newest last |
+| `ui_status` | — | `ui=on\|off`, `revision`, `snapshot_ns`, `events`, `clients` |
 
 `start` with `port:i:0` asks the kernel for an ephemeral port and reports the one
 it bound. A still screen still produces composited frames, so the synchronous
 answer does not depend on the screen changing.
+
+`ui` writes the snapshot to a file rather than returning it in `data`: the reply
+is one `key=value` line per field and cannot carry a multi-line XML document, and
+a path is what `adb pull` and a harness already consume. The default is the
+app's external files directory, `files/ui/snapshot.<ext>`, so a shell can pull
+it without `run-as`. A `to` outside the app's files or cache directories is a
+`400` and writes nothing. With the accessibility service off the method answers
+`state=failed` and `why=accessibility off`; it never enables anything.
 
 ## Caller gate and token
 

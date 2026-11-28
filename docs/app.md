@@ -158,6 +158,53 @@ described in [library.md](library.md), and
 Existing `content call --method ...` output is unchanged, including the keys,
 the `code` values and the one-line escaping.
 
+### Snapshots and events, one shot at a time
+
+The accessibility service is the UI stream's source. It is declared by the app
+but never enabled by install, by `start` or by a control method: turn it on in
+**Settings → Accessibility → Screen stream UI** (or with the documented
+secure-settings recipe) before using these. With it off, `ui` answers
+`state=failed` and `why=accessibility off` and changes nothing.
+
+```bash
+AUTH=content://io.github.mbanucu.screenstream.control
+PKG=io.github.mbanucu.screenstream.app
+
+# One snapshot, as xml (the default), json or text.
+adb shell content call --uri $AUTH --method ui --extra format:s:json
+adb pull "/sdcard/Android/data/$PKG/files/ui/snapshot.json" out/snapshot.json
+
+# The last events, newest last: 32 by default, at most 512.
+adb shell content call --uri $AUTH --method ui_events --extra n:i:32
+
+# A cheap poll: is it on, which revision, how many events, how many clients.
+adb shell content call --uri $AUTH --method ui_status
+```
+
+`ui` takes `format:s:xml|json|text` (default `xml`), `to:s:<path>` and
+`scope:s:app|all` (default `app`, the app in front and its own dialogs; `all`
+includes system windows such as a battery dialog). Without `to` it writes
+`files/ui/snapshot.<ext>` in the app's external files directory
+(`Android/data/<package>/files/ui/`), which `adb pull` can read; a relative `to`
+is under that directory, and an absolute `to` must be inside the app's files or
+cache directories. Anything else is a `400` and writes nothing. The file is
+staged in a temporary beside the target and renamed, so a reader never sees half
+a dump; `bytes` is the size of the file now at `path`.
+
+The reply is `state=ok`, `format`, `device_ns`, `revision`, `bytes` and `path`.
+The snapshot is never inline: the reply grammar is one `key=value` line per
+field, so multi-line XML cannot be carried, and a path is what `adb pull` and the
+harness already use.
+
+`ui_events` replies one `event=<json>` line per event, newest last. A line has
+`v`, `n`, `device_ns`, `event_time_ms`, `type`, `type_name`, `package`, `class`,
+`content_change_types`, `window_id` and `snapshot` (the revision the event
+caused, or `null` when the burst was coalesced). It carries no view text or
+password content. `since:l:<revision>` asks for events after the newest one whose
+snapshot is at or before that revision; `n:i:0..512` bounds the answer.
+`ui_status` is the cheap answer before a read: `ui=on|off`, `revision`,
+`snapshot_ns`, `events` and `clients` (0 until the live port ships).
+
 ### Recording headlessly on a fresh device
 
 One copy-pasteable run: install, opt into the app-op for this run, start only
