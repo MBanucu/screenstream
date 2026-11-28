@@ -26,6 +26,23 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <!-- The UI stream's source. Declared, never enabled by code: a person turns
+             it on in the system's accessibility settings. The system binds it with
+             BIND_ACCESSIBILITY_SERVICE; the XML says which events and what it may
+             read. It has no foreground service and no notification. -->
+        <service
+            android:name=".ui.UiService"
+            android:exported="true"
+            android:label="Screen stream UI"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- The synchronous control surface: `adb shell content call` against this
              authority starts, stops and reports the stream. It is exported because
              adb shell is a different uid, and checks its caller inside; a provider
