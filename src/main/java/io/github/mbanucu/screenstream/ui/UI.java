@@ -1,0 +1,134 @@
+package io.github.mbanucu.screenstream.ui;
+
+import android.util.Log;
+
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * The library's UI-stream API.
+ *
+ * <p>The service is the source, and this is the only surface a library caller
+ * needs: whether it is on, the latest screen, a synchronous read for a caller
+ * already on a worker thread, the three encoders, and a subscription for the
+ * live stream that #33 and #36 build on.
+ *
+ * <p>Nothing here enables the accessibility service or asks for a permission. A
+ * person enables it in the system's accessibility settings; with it off,
+ * {@link #available()} is false, {@link #current()} is null and the pixel
+ * stream is unchanged.
+ */
+public final class UI {
+
+    private static final String TAG = "ScreenStream";
+
+    /** Called on the service's worker thread after every new revision. */
+    public interface Listener {
+        void onSnapshot(UiSnapshot snapshot);
+    }
+
+    private static final CopyOnWriteArrayList<Listener> LISTENERS =
+            new CopyOnWriteArrayList<>();
+
+    private UI() {
+    }
+
+    /** Whether the accessibility service is enabled and bound. */
+    public static boolean available() {
+        return UiService.bound() != null;
+    }
+
+    /** The latest snapshot, or null while the service is off. */
+    public static UiSnapshot current() {
+        return UiService.latest();
+    }
+
+    /**
+     * Read now, synchronously, with the default {@code app} window scope.
+     *
+     * <p>This is for a caller that is already on a worker thread: it reads the
+     * accessibility tree on the calling thread. It returns null when the service
+     * is not enabled.
+     */
+    public static UiSnapshot snapshot() {
+        return snapshot("app", false);
+    }
+
+    /** {@link #snapshot()} with an explicit {@code app} or {@code all} scope. */
+    public static UiSnapshot snapshot(String window) {
+        return snapshot(window, false);
+    }
+
+    /**
+     * Read now with an explicit scope.
+     *
+     * <p>{@code app} is the active window's package plus that package's dialogs;
+     * {@code all} is every window the service can see. The status and navigation
+     * bars stay out of both unless {@code includeSystem}, as do other apps' windows
+     * in {@code app} scope.
+     */
+    public static UiSnapshot snapshot(String window, boolean includeSystem) {
+        UiService service = UiService.bound();
+        if (service == null) {
+            return null;
+        }
+        String scope = "all".equalsIgnoreCase(window == null ? "" : window.trim())
+                ? "all"
+                : "app";
+        return service.readNow(scope, includeSystem);
+    }
+
+    /**
+     * One of the three encodings of one snapshot.
+     *
+     * <p>All three are rendered from the same model, so a caller that encodes a
+     * snapshot twice sees the same revision and the same tree.
+     */
+    public static String encode(UiSnapshot snapshot, UiFormat format) {
+        if (snapshot == null) {
+            throw new IllegalArgumentException("no snapshot to encode");
+        }
+        if (format == null) {
+            throw new IllegalArgumentException("no format to encode");
+        }
+        switch (format) {
+            case XML:
+                return XmlEncoder.encode(snapshot);
+            case JSON:
+                return JsonEncoder.encode(snapshot);
+            case TEXT:
+                return TextEncoder.encode(snapshot);
+            default:
+                throw new IllegalArgumentException("unknown format " + format);
+        }
+    }
+
+    /**
+     * Receive every new revision on the service's worker thread.
+     *
+     * <p>A listener that blocks delays the producer, so a consumer that cannot
+     * keep up should keep the latest snapshot and return: the contract is latest
+     * wins, not a queue. An exception from one listener does not stop the others.
+     */
+    public static void subscribe(Listener listener) {
+        if (listener != null) {
+            LISTENERS.addIfAbsent(listener);
+        }
+    }
+
+    /** Stop receiving new revisions. */
+    public static void unsubscribe(Listener listener) {
+        LISTENERS.remove(listener);
+    }
+
+    static void publish(UiSnapshot snapshot) {
+        for (Listener listener : LISTENERS) {
+            try {
+                listener.onSnapshot(snapshot);
+            } catch (Throwable failed) {
+                // A subscriber is not allowed to take the service down. Only its
+                // type is logged: an exception message could quote the screen.
+                Log.w(TAG, "ui: a subscriber failed (" + failed.getClass().getName() + ")");
+            }
+        }
+    }
+}

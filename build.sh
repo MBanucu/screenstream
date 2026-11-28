@@ -98,20 +98,31 @@ with zipfile.ZipFile(jar, 'w', zipfile.ZIP_DEFLATED) as z:
 EOF
 }
 
-# An AAR of exactly the four entries a library with no resources needs.
+# An AAR of the manifest, classes, R.txt and, when present, raw res/.
 aar_from() {
-    local jar=$1 manifest=$2 aar=$3 staged=$work/aar
+    local jar=$1 manifest=$2 aar=$3 res=${4:-} staged=$work/aar
     rm -rf "$staged"
     mkdir -p "$staged"
     cp "$manifest" "$staged/AndroidManifest.xml"
     cp "$jar" "$staged/classes.jar"
     : > "$staged/R.txt"
+    # An AAR carries its resources raw; a consumer's aapt2 compiles and links
+    # them. The manifest's accessibility-service config is one of these.
+    if [ -n "$res" ] && [ -d "$res" ]; then
+        cp -R "$res" "$staged/res"
+    fi
     python3 - "$staged" "$aar" <<'EOF'
 import os, sys, zipfile
 root, aar = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(aar, 'w', zipfile.ZIP_DEFLATED) as z:
     for name in ('AndroidManifest.xml', 'classes.jar', 'R.txt'):
         z.write(os.path.join(root, name), name)
+    resources = os.path.join(root, 'res')
+    if os.path.isdir(resources):
+        for base, _, files in os.walk(resources):
+            for name in sorted(files):
+                path = os.path.join(base, name)
+                z.write(path, os.path.relpath(path, root))
 EOF
 }
 
@@ -251,7 +262,7 @@ compile_screenstream() {
 package_screenstream() {
     echo "== $screenstream_artifact $version: aar =="
     aar_from "$out/$screenstream_artifact-$version.jar" "$here/AndroidManifest.xml" \
-        "$out/$screenstream_artifact-$version.aar"
+        "$out/$screenstream_artifact-$version.aar" "$here/src/main/res"
     sources_jar "$sources" "$out/$screenstream_artifact-$version-sources.jar"
     echo "== $screenstream_artifact $version: javadoc =="
     javadoc_jar "$sources" \
@@ -290,12 +301,22 @@ if [ "$mode" = apk ]; then
     for tool in aapt2 zipalign apksigner; do
         command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
     done
+    # The library's raw resources, compiled for the APK link. The manifest points
+    # at @xml/accessibility_service_config; without this the link fails.
+    res_archives=()
+    if [ -d "$here/src/main/res" ]; then
+        echo "== screenstream app: aapt2 compile (library resources) =="
+        aapt2 compile --dir "$here/src/main/res" -o "$work/res.zip"
+        res_archives+=("$work/res.zip")
+    fi
+
     echo "== screenstream app: aapt2 link =="
     aapt2 link -o "$work/base.apk" \
         -I "$android_jar" \
         --manifest "$here/app/AndroidManifest.xml" \
         --min-sdk-version "$min_sdk" --target-sdk-version "$api" \
-        --version-code "$version_code" --version-name "$version"
+        --version-code "$version_code" --version-name "$version" \
+        "${res_archives[@]}"
 
     echo "== screenstream app: package =="
     python3 - "$work/base.apk" "$work/dex/classes.dex" "$work/unaligned.apk" <<'EOF'

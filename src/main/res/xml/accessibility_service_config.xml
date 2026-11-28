@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The UI service's contract. It is declared, never enabled: the system's
+     accessibility settings are the only place it is turned on.
+
+     typeAllMask: every content/window/focus/scroll event, so a changed screen is
+     never missed. flagReportViewIds: resource-id, which the XML consumers look a
+     control up by. flagRetrieveInteractiveWindows: getWindows(), which is how the
+     app's dialogs and window=all are read. canRetrieveWindowContent: the tree.
+     60 ms: the framework's event coalescing, short enough that the 100 ms quiet
+     debounce in UiService is the only delay a caller notices. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="60" />
