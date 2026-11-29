@@ -8,7 +8,9 @@ that are worth testing without a device:
   uses), so a start that did not reach ``state=streaming`` or did not report a
   bound port fails instead of being read as a capture;
 * the raw frames after a deliberate screen change, so a header, its byte count
-  and a non-decreasing device timestamp are assertions rather than log lines.
+  and a non-decreasing device timestamp are assertions rather than log lines;
+* the projection-dialog dump and tap point, so the dispatch-only dialog route
+  can fail on a silent grant instead of accepting a capture it did not tap.
 
 No socket is opened and no process is started by the functions the tests use;
 the command-line part is a thin wrapper for the shell script. Run
@@ -69,13 +71,15 @@ def require_grant(text: str) -> str:
     return reply.fields.get("grant_route", "unknown")
 
 
-def require_start(text: str, expect_size: str | None = None) -> dict[str, str]:
+def require_start(text: str, expect_size: str | None = None,
+                  expect_route: str | None = None) -> dict[str, str]:
     """Checks a synchronous ``start`` reply and returns its fields.
 
     The reply is the whole proof that a capture is live: ``state=streaming``,
     a bound port, protocol 2.x, at least one composited frame, and the frame
     size after scale. A ``waiting_for_grant`` or ``failed`` answer is a failed
-    run, never a reason to poll a state file and guess.
+    run, never a reason to poll a state file and guess. ``expect_route`` pins
+    how the capture was granted, so a dialog run cannot pass on an app-op.
     """
     reply = _reply(text)
     fields = reply.fields
@@ -87,6 +91,11 @@ def require_start(text: str, expect_size: str | None = None) -> dict[str, str]:
     if fields.get("grant") != "yes":
         raise ProbeError("start is streaming without a headless grant (grant=%s)"
                          % fields.get("grant", "absent"))
+    if expect_route and fields.get("grant_route") != expect_route:
+        raise ProbeError(
+            "start was granted by %r, expected %s (the projection route did "
+            "not take effect): %s"
+            % (fields.get("grant_route", "absent"), expect_route, _reason(reply)))
     try:
         port = int(fields["port"])
     except (KeyError, ValueError):
@@ -312,6 +321,22 @@ def dialog_tap(xml: str) -> tuple[int, int]:
     raise ProbeError("no projection-dialog accept button in the uiautomator dump")
 
 
+def require_dialog_tap(tapped: bool, dump: str | None) -> None:
+    """Fails unless the dialog route captured a dump and accepted it.
+
+    The dialog route exists to exercise the tap, so a capture that started
+    without one is not a pass even if it reached ``state=streaming``. The dump
+    is checked first because an empty one means no dialog window was there to
+    find, which is a different failure from finding the dialog and missing it.
+    """
+    if not dump or not dump.strip():
+        raise ProbeError("dialog route saw no non-empty uiautomator dump; "
+                         "the projection dialog did not appear")
+    if not tapped:
+        raise ProbeError("dialog route did not tap the projection dialog; "
+                         "a capture that starts without the tap is not accepted")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -322,6 +347,8 @@ def main(argv=None) -> int:
     start = sub.add_parser("start", help="check a start reply and print its port")
     start.add_argument("--reply", required=True)
     start.add_argument("--expect-size", help="WIDTHxHEIGHT after scale")
+    start.add_argument("--expect-route", choices=("appop", "dialog"),
+                       help="require this grant route in the start reply")
 
     record = sub.add_parser("record", help="check a record reply")
     record.add_argument("--reply", required=True)
@@ -345,13 +372,19 @@ def main(argv=None) -> int:
     dialog.add_argument("--xml", required=True,
                         help="uiautomator dump path, or - for stdin")
 
+    dialog_check = sub.add_parser(
+        "dialog-check", help="require a captured and tapped projection dialog")
+    dialog_check.add_argument("--tapped", type=int, choices=(0, 1), required=True)
+    dialog_check.add_argument("--dump", required=True,
+                              help="uiautomator dump captured before the tap")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "grant":
             print(require_grant(Path(args.reply).read_text(encoding="utf-8")))
         elif args.command == "start":
             print(require_start(Path(args.reply).read_text(encoding="utf-8"),
-                                args.expect_size)["port"])
+                                args.expect_size, args.expect_route)["port"])
         elif args.command == "record":
             print(require_record_started(
                 Path(args.reply).read_text(encoding="utf-8")))
@@ -377,6 +410,11 @@ def main(argv=None) -> int:
                    else Path(args.xml).read_text(encoding="utf-8"))
             x, y = dialog_tap(xml)
             print("%d %d" % (x, y))
+        elif args.command == "dialog-check":
+            dump = (Path(args.dump).read_text(encoding="utf-8")
+                    if Path(args.dump).is_file() else "")
+            require_dialog_tap(bool(args.tapped), dump)
+            print("dialog tapped")
     except (ProbeError, client.ScreenstreamError, OSError) as failed:
         print("emulator probe: %s" % failed, file=sys.stderr)
         return 1

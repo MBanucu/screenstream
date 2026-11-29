@@ -5,22 +5,35 @@ name: emulator-e2e
 # lifecycle gate, not a MediaTek encoder or panel test: the AVD is x86_64
 # google_apis with a software AVC encoder and SwiftShader, so the vendor encoder,
 # the phone's 120 Hz panel and OEM power behaviour still need the self-hosted
-# device. See "The emulator capture gate" in the README.
+# device. See "The emulator capture gate" in the README. Pushes always use the
+# headless appop route; a dispatch can select grant_route=dialog to tap the real
+# system consent dialog.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      grant_route:
+        description: >-
+          appop is the headless grant used on every push; dialog clears it and
+          taps the real system consent dialog.
+        type: choice
+        options:
+          - appop
+          - dialog
+        default: appop
 
 permissions:
   contents: read
 
 concurrency:
-  group: emulator-e2e-${{ github.ref }}
+  # A dialog dispatch must not cancel (or be cancelled by) the appop push run.
+  group: emulator-e2e-${{ github.ref }}-${{ github.event.inputs.grant_route || 'appop' }}
   cancel-in-progress: true
 
 jobs:
   capture:
-    name: API 35 capture smoke
+    name: API 35 capture smoke (${{ github.event.inputs.grant_route || 'appop' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -79,6 +92,8 @@ jobs:
           DISPLAY_HEIGHT: '3200'
           DISPLAY_DENSITY: '560'
           CAPTURE_SCALE: '2'
+          # Push runs have no inputs, so the every-push path stays appop-only.
+          GRANT_ROUTE: ${{ github.event.inputs.grant_route || 'appop' }}
         with:
           api-level: 35
           target: google_apis
@@ -96,12 +111,14 @@ jobs:
           script: bash ci/emulator-e2e.sh
 
       # A missing emulator, a refused grant or a zero-frame run must fail, and
-      # what it failed on has to be inspectable: replies, frame log and MP4.
+      # what it failed on has to be inspectable: replies, frame log and MP4. A
+      # dialog run also uploads on success, because window.xml and the tap point
+      # are the proof the fallback was exercised.
       - name: Upload the capture artifacts on failure
-        if: failure()
+        if: failure() || github.event.inputs.grant_route == 'dialog'
         uses: actions/upload-artifact@v4
         with:
-          name: emulator-e2e-${{ github.run_id }}
+          name: emulator-e2e-${{ github.run_id }}-${{ github.event.inputs.grant_route || 'appop' }}
           path: out/emulator/
           if-no-files-found: warn
           retention-days: 7

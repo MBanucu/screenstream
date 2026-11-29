@@ -6,7 +6,15 @@
 # against an attached emulator:
 #
 #   bash ci/emulator-e2e.sh                 # full capture smoke test
+#   bash ci/emulator-e2e.sh --dialog        # accept the real system dialog
+#   GRANT_ROUTE=dialog bash ci/emulator-e2e.sh   # the same, by environment
 #   bash ci/emulator-e2e.sh --check-device  # only the attached-device preflight
+#
+# `GRANT_ROUTE=appop` (the default) is the headless path: it sets the
+# PROJECT_MEDIA app-op and then verifies the grant through the provider.
+# `GRANT_ROUTE=dialog` clears that op, shows the system consent dialog, taps its
+# positive button, and requires `state=streaming` only after the tap. A missing
+# dialog or an unaccepted tap fails the run even if a capture starts anyway.
 #
 # A missing emulator, a refused projection grant or a zero-frame run fails the
 # run; none of them is a skip. The assertions are protocol and lifecycle, not
@@ -19,11 +27,14 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${EMULATOR_OUT:-$ROOT/out/emulator}"
 
 MODE=run
+GRANT_ROUTE="${GRANT_ROUTE:-appop}"
 APK=""
 PREVIOUS_APK=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --check-device) MODE=check ;;
+        --dialog) GRANT_ROUTE=dialog ;;
+        --appop) GRANT_ROUTE=appop ;;
         --apk)
             [ $# -ge 2 ] || { echo "emulator e2e: --apk needs a path" >&2; exit 2; }
             APK=$2
@@ -66,6 +77,12 @@ log() {
 }
 
 mkdir -p "$OUT"
+
+case "$GRANT_ROUTE" in
+    appop|dialog) ;;
+    *) die "GRANT_ROUTE must be appop or dialog, not '$GRANT_ROUTE'" ;;
+esac
+log "grant route $GRANT_ROUTE"
 
 command -v adb >/dev/null 2>&1 || die "adb is not in PATH"
 
@@ -217,19 +234,42 @@ fi
 # this gate uses the app-op, verifies it with the provider, and revokes it in
 # the EXIT trap. If the platform ignores the op, start answers
 # waiting_for_grant and the run fails instead of recording a black video.
-log "granting PROJECT_MEDIA for this run"
-# project_media is a security app-op, so it is checked by UID. `--uid` sets the
-# UID mode; setting only the per-package mode leaves the check at MODE_DEFAULT.
-adb -s "$SERIAL" shell appops set --uid "$PKG" PROJECT_MEDIA allow \
-    >"$OUT/appops-allow.txt" 2>&1
-if ! adb -s "$SERIAL" shell appops get --uid "$PKG" PROJECT_MEDIA \
-        >"$OUT/appops-get.txt" 2>&1; then
-    cat "$OUT/appops-get.txt" >&2
-    die "could not read PROJECT_MEDIA back after setting it"
-fi
-cat "$OUT/appops-get.txt"
-if ! grep -q 'PROJECT_MEDIA: allow' "$OUT/appops-get.txt"; then
-    die "PROJECT_MEDIA is not allowed for the app UID; see appops-get.txt"
+if [ "$GRANT_ROUTE" = appop ]; then
+    log "granting PROJECT_MEDIA for this run"
+    # project_media is a security app-op, so it is checked by UID. `--uid` sets
+    # the UID mode; setting only the per-package mode leaves the check at
+    # MODE_DEFAULT.
+    adb -s "$SERIAL" shell appops set --uid "$PKG" PROJECT_MEDIA allow \
+        >"$OUT/appops-allow.txt" 2>&1
+    if ! adb -s "$SERIAL" shell appops get --uid "$PKG" PROJECT_MEDIA \
+            >"$OUT/appops-get.txt" 2>&1; then
+        cat "$OUT/appops-get.txt" >&2
+        die "could not read PROJECT_MEDIA back after setting it"
+    fi
+    cat "$OUT/appops-get.txt"
+    if ! grep -q 'PROJECT_MEDIA: allow' "$OUT/appops-get.txt"; then
+        die "PROJECT_MEDIA is not allowed for the app UID; see appops-get.txt"
+    fi
+else
+    # A leftover grant from an earlier run would let the platform skip the very
+    # dialog this route exists to exercise, so both modes are put back to
+    # default before the capture starts. The EXIT trap reverts again.
+    log "clearing PROJECT_MEDIA so the real system consent dialog is shown"
+    adb -s "$SERIAL" shell appops set --uid "$PKG" PROJECT_MEDIA default \
+        >"$OUT/appops-reset.txt" 2>&1
+    adb -s "$SERIAL" shell appops set "$PKG" PROJECT_MEDIA default \
+        >>"$OUT/appops-reset.txt" 2>&1
+    if ! adb -s "$SERIAL" shell appops get --uid "$PKG" PROJECT_MEDIA \
+            >"$OUT/appops-get.txt" 2>&1; then
+        cat "$OUT/appops-get.txt" >&2
+        die "could not read PROJECT_MEDIA back after clearing it"
+    fi
+    cat "$OUT/appops-get.txt"
+    if grep -q 'PROJECT_MEDIA: allow' "$OUT/appops-get.txt"; then
+        die "PROJECT_MEDIA is still allowed; the dialog route needs it cleared"
+    fi
+    printf 'grant_route=dialog\nappop=default\n' >"$OUT/appops-route.txt"
+    log "PROJECT_MEDIA is not allowed; the dialog must be accepted by a tap"
 fi
 
 control_call() {
@@ -253,11 +293,13 @@ grep -qE 'state=stopped([^a-z]|$)' "$OUT/control-status.txt" \
     || { cat "$OUT/control-status.txt" >&2; die "a fresh install did not answer state=stopped"; }
 log "fresh install answers state=stopped"
 
-control_call grant
-GRANT_ROUTE="$(python3 "$ROOT/ci/emulator_probe.py" grant \
-    --reply "$OUT/control-grant.txt")" \
-    || die "the projection grant is not headless; see control-grant.txt"
-log "grant route $GRANT_ROUTE"
+if [ "$GRANT_ROUTE" = appop ]; then
+    control_call grant
+    GRANTED_ROUTE="$(python3 "$ROOT/ci/emulator_probe.py" grant \
+        --reply "$OUT/control-grant.txt")" \
+        || die "the projection grant is not headless; see control-grant.txt"
+    log "grant route $GRANTED_ROUTE"
+fi
 
 # start is synchronous: it answers streaming and the port only after the first
 # composited frame, so there is no state-file poll and no guessed port. On API 35
@@ -291,28 +333,48 @@ grep -q 'Status: ok' "$OUT/activity-start.txt" \
 dialog_tapped=0
 dialog_deadline=$((SECONDS + DIALOG_TIMEOUT))
 while [ "$SECONDS" -lt "$dialog_deadline" ]; do
+    rm -f "$OUT/window.xml"
     adb -s "$SERIAL" shell uiautomator dump /sdcard/window.xml \
         >/dev/null 2>&1 || true
-    if dialog_xml="$(adb -s "$SERIAL" exec-out cat /sdcard/window.xml \
-            2>/dev/null)" \
-        && dialog_point="$(printf '%s' "$dialog_xml" \
-            | python3 "$ROOT/ci/emulator_probe.py" dialog --xml - 2>/dev/null)"; then
+    if adb -s "$SERIAL" exec-out cat /sdcard/window.xml \
+            >"$OUT/window.xml" 2>/dev/null \
+        && [ -s "$OUT/window.xml" ] \
+        && dialog_point="$(python3 "$ROOT/ci/emulator_probe.py" dialog \
+            --xml "$OUT/window.xml" 2>/dev/null)"; then
         read -r dialog_x dialog_y <<<"$dialog_point"
         if adb -s "$SERIAL" shell input tap "$dialog_x" "$dialog_y" \
                 >"$OUT/dialog-tap.txt" 2>&1; then
             printf 'tapped %s %s\n' "$dialog_x" "$dialog_y" >>"$OUT/dialog-tap.txt"
             dialog_tapped=1
             log "accepted the projection dialog at $dialog_x,$dialog_y"
+            break
         fi
-        break
+        cat "$OUT/dialog-tap.txt" >&2
     fi
     if ! kill -0 "$START_PID" 2>/dev/null; then
-        # The platform skipped the dialog (the app-op was honoured); the
-        # background start has already produced its reply.
+        # The platform skipped the dialog (the app-op was honoured) or the start
+        # failed; the background start has already produced its reply. The
+        # dialog route still refuses this below.
         break
     fi
     sleep 1
 done
+
+if [ "$GRANT_ROUTE" = dialog ]; then
+    if ! python3 "$ROOT/ci/emulator_probe.py" dialog-check \
+            --tapped "$dialog_tapped" --dump "$OUT/window.xml" \
+            >"$OUT/dialog-check.txt" 2>&1; then
+        cat "$OUT/dialog-check.txt" >&2
+        cat "$OUT/control-start.log" >&2 || true
+        if kill -0 "$START_PID" 2>/dev/null; then
+            kill "$START_PID" 2>/dev/null || true
+            wait "$START_PID" 2>/dev/null || true
+            START_PID=0
+        fi
+        die "dialog route did not accept the projection dialog"
+    fi
+    cat "$OUT/dialog-check.txt"
+fi
 
 if kill -0 "$START_PID" 2>/dev/null && [ "$dialog_tapped" -eq 0 ]; then
     kill "$START_PID" 2>/dev/null || true
@@ -330,8 +392,12 @@ START_PID=0
 if [ "$dialog_tapped" -eq 0 ]; then
     log "start completed without a projection dialog"
 fi
-PORT="$(python3 "$ROOT/ci/emulator_probe.py" start \
-    --reply "$OUT/control-start.txt" --expect-size "$FRAME_SIZE")" \
+START_ARGS=(--reply "$OUT/control-start.txt" --expect-size "$FRAME_SIZE")
+if [ "$GRANT_ROUTE" = dialog ]; then
+    # The tap has to be the thing that granted this capture, not a standing op.
+    START_ARGS+=(--expect-route dialog)
+fi
+PORT="$(python3 "$ROOT/ci/emulator_probe.py" start "${START_ARGS[@]}")" \
     || die "start did not prove a streaming capture; see control-start.txt"
 log "streaming on device port $PORT"
 
