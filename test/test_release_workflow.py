@@ -711,5 +711,58 @@ class GradleDependencyCacheTests(unittest.TestCase):
         self.assertIn("release attempt", doc)
 
 
+class ParallelApkChainTests(unittest.TestCase):
+    """The APK chain starts with prepare, not after the registries (#94).
+
+    Maven's publish waits ~18 minutes on Central; the APK build and the 30-minute
+    emulator gate spent that time idle behind it. Nothing in either job reads a
+    registry outcome, so both belong beside the registries, and the draft keeps
+    the early asset invisible. These are text checks on the workflow and the
+    runbook; no YAML parser, no workflow run.
+    """
+
+    def header(self, name):
+        return job_body(name).split("steps:")[0]
+
+    def test_the_apk_needs_only_prepare(self):
+        apk = self.header("apk")
+        self.assertIn("needs: [prepare]\n", apk)
+        for registry in ("maven-central", "pypi"):
+            self.assertNotIn(registry, apk,
+                             "apk must not wait for or read %s" % registry)
+
+    def test_the_emulator_still_follows_the_apk(self):
+        emulator = self.header("emulator")
+        self.assertIn("needs: [prepare, apk]", emulator)
+        self.assertNotIn("maven-central", emulator)
+        self.assertNotIn("pypi", emulator)
+
+    def test_assets_waits_for_the_registries_and_the_apk(self):
+        self.assertIn("needs: [prepare, maven-central, pypi, apk]",
+                      self.header("assets"))
+
+    def test_publication_still_waits_for_everything(self):
+        self.assertIn("needs: [prepare, apk, emulator, assets]",
+                      self.header("verify"))
+        self.assertIn("needs.emulator.result == 'success'",
+                      self.header("verify"))
+        self.assertIn("needs: [prepare, verify]", self.header("publish-release"))
+
+    def test_the_dispatch_targets_still_select_the_apk(self):
+        apk = self.header("apk")
+        self.assertIn("inputs.target == 'all'", apk)
+        self.assertIn("inputs.target == 'apk'", apk)
+        self.assertIn("github.event_name == 'push'", apk)
+        self.assertNotIn("finish", apk)
+
+    def test_the_docs_describe_the_parallel_apk_chain(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("two branches that run at once", doc)
+        self.assertIn("APK chain beside the registries", doc)
+        self.assertIn("prepare, maven-central, pypi and apk", doc)
+        self.assertIn("invisible to users", doc)
+        self.assertIn("still `PUBLISHING`", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
