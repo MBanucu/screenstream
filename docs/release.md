@@ -127,6 +127,30 @@ instead of failing, and the APK upload uses `--clobber` for the file it attached
 before. PyPI is the exception — its filenames are permanent — so a retry there
 is a different version, which the half-release runbook covers.
 
+### Tag protection and provenance
+
+`refs/tags/v*` is protected by the repository ruleset **protect release tags**:
+it blocks updates and deletions with no bypass actors, so a published version
+can never be pointed at a different commit. `bash tools/protect-tags.sh` creates
+the ruleset idempotently and needs repository admin:
+
+```bash
+bash tools/protect-tags.sh        # gh api POST repos/<repo>/rulesets
+```
+
+`prepare` also refuses to open the draft until the provenance is proven:
+
+- the tag is annotated (`git cat-file -t` says `tag`, not `commit`), not a
+  lightweight label;
+- `git merge-base --is-ancestor <tag> origin/main` succeeds, so only a merged
+  release ships;
+- `ci` and `emulator-e2e` each have a completed/successful run for the tagged
+  commit — v0.2.1 showed that "on main" alone is not enough, because its commit
+  predated the control surface and still produced an APK;
+- a `workflow_dispatch` runs from `main` or an existing `v*` tag and its `tag`
+  input must already exist. A feature branch cannot dispatch its own copy of
+  this workflow to publish.
+
 ## Releasing the app: the APK on GitHub
 
 The app is not a Maven artifact, so its download is a GitHub release asset: the

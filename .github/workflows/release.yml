@@ -67,8 +67,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      # The draft is written here; nothing else in this job needs a token.
+      # The draft is written here; the run lookups need the Actions API.
       contents: write
+      actions: read
     outputs:
       tag: ${{ steps.identity.outputs.tag }}
       version: ${{ steps.identity.outputs.version }}
@@ -95,6 +96,64 @@ jobs:
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "releasing $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # A version is permanent on both registries, so the tag has to be the
+      # deliberate, annotated tag on main, not a lightweight label or a branch
+      # that happens to carry matching version strings.
+      - name: The tag is annotated and on main
+        run: |
+          set -euo pipefail
+          tag="${{ steps.identity.outputs.tag }}"
+          object=$(git cat-file -t "refs/tags/$tag")
+          if [ "$object" != "tag" ]; then
+            echo "::error::$tag is a lightweight tag; release tags must be annotated (git tag -a)"
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$tag^{commit}" origin/main; then
+            echo "::error::$tag's commit is not on origin/main; only a merged release can ship"
+            exit 1
+          fi
+          # A dispatch runs the workflow file from its own ref. Accept only
+          # main or an existing release tag, so a feature branch cannot edit
+          # this file and then dispatch the release with its own gates.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$GITHUB_REF" in
+              refs/heads/main|refs/tags/v*) ;;
+              *)
+                echo "::error::a release dispatch must run from main or a v* tag, not $GITHUB_REF"
+                exit 1
+                ;;
+            esac
+            git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || {
+              echo "::error::$tag does not exist; a dispatch cannot invent a release tag"
+              exit 1
+            }
+          fi
+          echo "$tag is annotated and its commit $(git rev-parse --short "$tag^{commit}") is on main" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # v0.2.1 proved that "on main" alone is not enough: the tagged commit
+      # predated the control surface. The commit must already have passed the
+      # host build and the emulator capture gate before a release can use it.
+      - name: The tagged commit is green
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.identity.outputs.tag }}"
+          sha=$(git rev-parse "$tag^{commit}")
+          for workflow in ci emulator-e2e; do
+            runs=$(gh run list --workflow "$workflow.yml" --commit "$sha" \
+              --limit 20 --json status,conclusion \
+              --jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length')
+            if [ "${runs:-0}" -lt 1 ]; then
+              echo "::error::$workflow has no completed successful run for $sha"
+              echo "Land the change on main and let ci and emulator-e2e pass there before tagging."
+              exit 1
+            fi
+            echo "$workflow: $runs successful run(s) for $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       # The artifact is built from the tag being released, not from main. A tag
       # that disagrees with the sources publishes an AAR whose version is not the

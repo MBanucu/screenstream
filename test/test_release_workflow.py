@@ -137,5 +137,58 @@ class ReleaseScopeTests(unittest.TestCase):
         self.assertIn(RELEASE_FINGERPRINT, doc)
 
 
+TAG_STEP = "The tag is annotated and on main"
+GREEN_STEP = "The tagged commit is green"
+PROTECT_SCRIPT = ROOT / "tools" / "protect-tags.sh"
+
+
+class TagProvenanceTests(unittest.TestCase):
+    """A release tag is protected and its commit already passed the gates (#66)."""
+
+    def test_the_tag_must_be_annotated_and_on_main(self):
+        body = step_body(TAG_STEP)
+        self.assertIn('git cat-file -t "refs/tags/$tag"', body)
+        self.assertIn('"$object" != "tag"', body)
+        self.assertIn("git merge-base --is-ancestor", body)
+        self.assertIn("origin/main", body)
+        self.assertIn("refs/heads/main|refs/tags/v*", body)
+        self.assertIn("refs/tags/$tag", body)
+
+    def test_the_tagged_commit_needs_ci_and_emulator_success(self):
+        body = step_body(GREEN_STEP)
+        self.assertIn("gh run list --workflow \"$workflow.yml\" --commit \"$sha\"", body)
+        self.assertIn("for workflow in ci emulator-e2e", body)
+        self.assertIn('select(.status == "completed" and .conclusion == "success")',
+                      body)
+        self.assertIn('if [ "${runs:-0}" -lt 1 ]', body)
+
+    def test_provenance_is_checked_before_the_draft_and_before_anything_publishes(self):
+        text = workflow()
+        draft = text.index('gh release create "$tag" --draft')
+        publish = text.index('gh release edit "$tag" --draft=false')
+        for step in (TAG_STEP, GREEN_STEP):
+            self.assertLess(text.index("\n      - name: " + step + "\n"), draft)
+            self.assertLess(text.index("\n      - name: " + step + "\n"), publish)
+
+    def test_prepare_can_read_action_runs(self):
+        self.assertIn("actions: read", job_body("prepare"))
+
+    def test_the_tag_ruleset_is_checked_in_and_blocks_updates_and_deletions(self):
+        script = PROTECT_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('"target": "tag"', script)
+        self.assertIn('"refs/tags/v*"', script)
+        self.assertIn('{"type": "update"}', script)
+        self.assertIn('{"type": "deletion"}', script)
+        self.assertIn('"bypass_actors": []', script)
+
+    def test_the_docs_record_the_tag_and_provenance_rule(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("protect release tags", doc)
+        self.assertIn("tools/protect-tags.sh", doc)
+        self.assertIn("git merge-base --is-ancestor", doc)
+        self.assertIn("emulator-e2e", doc)
+        self.assertIn("v0.2.1", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
