@@ -118,9 +118,12 @@ class ReleaseScopeTests(unittest.TestCase):
         text = workflow()
         head, _, tail = text.partition("concurrency:")
         self.assertIn("permissions:\n  contents: read", head)
-        # contents: write belongs to the job that writes the release; today that
-        # is apk.yml's attach step, not either job here.
-        self.assertNotIn("contents: write", text)
+        # contents: write is scoped to the jobs that write the release: the
+        # draft, the asset attach, and the final publication.
+        for name in ("prepare", "apk", "verify", "publish-release"):
+            self.assertIn("contents: write", job_body(name), name)
+        for name in ("maven-central", "pypi"):
+            self.assertNotIn("contents: write", job_body(name), name)
         # id-token: write is PyPI trusted publishing only.
         pypi = job_body("pypi")
         self.assertIn("id-token: write", pypi)
