@@ -37,6 +37,7 @@ recording=-
 recorded_frames=0
 recorded_ms=0
 recording_from_ns=0
+recording_from_ns_state=none
 encoded_port=43128
 encoded_clients=0
 encoded_frames=0
@@ -49,7 +50,7 @@ grant_route=appop
 REQUIRED = (
     "state", "port", "protocol", "encoded_port", "frames_looked", "frames_changed",
     "frames_sent", "frames_skipped", "recording", "recorded_frames",
-    "recording_from_ns", "grant", "grant_route",
+    "recording_from_ns", "recording_from_ns_state", "grant", "grant_route",
 )
 
 
