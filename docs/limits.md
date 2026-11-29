@@ -6,13 +6,25 @@ pages.
 
 ## Limits
 
-- One capture per process, on the fixed port 7100.
+- One capture per process. The raw port defaults to **7100** and the encoded port
+  to **7101**, but `start` takes `port` and `encoded_port`; `0` asks the kernel
+  for a free one, and `start` and `status` report the ports actually bound.
+  [app.md](app.md) has the extras and the state file.
 - Frames are the display, not one app's window — a dialog in front is in the frame.
-- No audio, no file output: this is a source, and a recorder is a different tool.
+- One video track, no audio. `record` and `recording` write an H.264 MP4 from the
+  frames the capture already has, into the app's `recordings/` directory; the
+  socket and the file are the same capture, and `recording`/`stop` finalises the
+  file. The live encoded stream (7101) is fragmented MP4; the recording is not
+  yet, so a killed run leaves a file without an index until
+  [#28](https://github.com/MBanucu/screenstream/issues/28). The measurements are
+  in [app.md](app.md#recording-to-a-file).
 - `scale=2` is the compositor's, not a downscale afterwards, so it is cheap; there is
-  nothing between full size and half size.
+  nothing between full size and half size. It is also the lever that lets the
+  recorder keep up with a changing screen — a quarter of the pixels, at half
+  resolution. See the numbers in [app.md](app.md#recording-to-a-file).
 - The UI stream is the other half: frames are pixels, the UI stream is the
-  accessibility tree, and neither is the other. It is **off by default** — no
+  accessibility tree, and neither is the other. That half has its own consent,
+  scope and limits, documented separately: it is **off by default** — no
   accessibility grant, no listener — and while enabled it is the app's one
   service and one loopback port, **7102**. A `FLAG_SECURE` window withholds both
   the tree and the pixels. [ui-stream.md](ui-stream.md) is the contract.

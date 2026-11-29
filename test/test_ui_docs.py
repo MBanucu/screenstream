@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs" / "ui-stream.md"
 APP_DOC = ROOT / "docs" / "app.md"
+LIMITS_DOC = ROOT / "docs" / "limits.md"
 APP_ACTIVITY = (ROOT / "app/src/main/java/io/github/mbanucu/screenstream/app"
                 / "StreamUiActivity.java")
 APP_MANIFEST = ROOT / "app" / "AndroidManifest.xml"
@@ -273,6 +274,19 @@ class UiStreamDocsTests(unittest.TestCase):
              "android.permission.FOREGROUND_SERVICE",
              "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"},
             set(re.findall(r'<uses-permission android:name="([^"]+)"', manifest)))
+
+    def test_limits_page_has_no_stale_capture_or_file_claims(self):
+        text = LIMITS_DOC.read_text(encoding="utf-8")
+        flat = " ".join(text.split())
+        for stale in ("fixed port 7100", "No audio, no file output",
+                      "a recorder is a different tool"):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, flat)
+        self.assertIn("`start` and `status` report the ports actually bound", flat)
+        self.assertIn("`record` and `recording` write an H.264 MP4", flat)
+        self.assertIn("app.md#recording-to-a-file", text)
+        # The accessibility half has its own contract, not this page's.
+        self.assertIn("ui-stream.md", text)
 
     def test_the_links_resolve_and_the_pages_link_back(self):
         text = page()
