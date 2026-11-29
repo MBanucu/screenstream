@@ -157,6 +157,8 @@ public final class ScreenStream extends Service {
     private static final int HEADER_BYTES = 4 + 2 + 2 + 4 * 4 + 8 * 2;
     /** How long record waits for the capture thread to publish its first seed. */
     private static final long SEED_WAIT_MS = 1000;
+    /** How long record waits for the first encoded sample before replying anyway. */
+    private static final long FIRST_FRAME_WAIT_MS = 2000;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -525,6 +527,11 @@ public final class ScreenStream extends Service {
                     new Thread(live::stop, "screen-stream-encode-stop").start();
                 }
             }
+            // The seed is usually encoded within a frame or two, and a caller that
+            // gets `recording_from_ns` in the `record` reply does not have to poll
+            // `status` for it. A slow encoder is not a reason to refuse the start:
+            // the reply then keeps the honest `unknown` and a later status fills it.
+            awaitFirstFrame(started);
             status("streaming");
             Log.i(TAG, "recording to " + file);
             return true;
@@ -541,6 +548,20 @@ public final class ScreenStream extends Service {
             recordFailure = "could not start recording to " + file + ": " + failed;
             Log.w(TAG, "could not start recording", failed);
             return false;
+        }
+    }
+
+    /** Waits for the recording's first sample, or for the encoder to give up. */
+    private static void awaitFirstFrame(Recorder started) {
+        long deadline = SystemClock.elapsedRealtime() + FIRST_FRAME_WAIT_MS;
+        while (started.frames() == 0 && started.failure() == null
+                && SystemClock.elapsedRealtime() < deadline) {
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
         }
     }
 

@@ -65,6 +65,8 @@ final class Recorder {
     /** Consumers of the encoded samples besides the file; see {@link Sink}. */
     private final List<Sink> sinks = new CopyOnWriteArrayList<>();
     private final RecordingClock clock = new RecordingClock();
+    /** The frame mapping written beside the file at finalisation. */
+    private final FrameTimeline timeline = new FrameTimeline();
     private volatile MediaFormat outputFormat;
 
     private volatile boolean ending;
@@ -368,6 +370,11 @@ final class Recorder {
         for (Sink sink : sinks) {
             sink.sample(buffer, info);
         }
+        // The base is fixed by the frame queued for this sample, so the row's
+        // device time is the same shift the MP4's PTS went through.
+        if (muxer != null) {
+            timeline.record(info.presentationTimeUs, clock.baseUs() * 1000);
+        }
         clock.wrote(info.presentationTimeUs);
     }
 
@@ -432,5 +439,14 @@ final class Recorder {
             }
         }
         muxer.release();
+        // The sidecar is what turns the container's PTS into the device clock, so
+        // it is finished before close() returns and a `recording` reply is sent.
+        // A missing sidecar does not make the MP4 unplayable, so it is logged
+        // rather than reported as the recording's failure.
+        try {
+            timeline.write(file);
+        } catch (IOException | RuntimeException failed) {
+            Log.w(TAG, "could not write the frame timeline", failed);
+        }
     }
 }

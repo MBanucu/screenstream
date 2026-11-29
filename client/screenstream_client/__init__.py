@@ -28,6 +28,7 @@ version existed.
 """
 
 from .fmp4 import BASE_UUID, Box, base_ns, boxes, read_fmp4
+from .timeline import FramePoint, FrameTimeline, nearest_frame, read_timeline
 from .ui import (
     FORMAT_EVENT_JSON,
     FORMAT_JSON,
@@ -79,6 +80,8 @@ __all__ = [
     "FORMAT_TEXT",
     "FORMAT_XML",
     "Frame",
+    "FramePoint",
+    "FrameTimeline",
     "HEADER",
     "HEADER_BYTES",
     "Snapshot",
@@ -106,7 +109,9 @@ __all__ = [
     "boxes",
     "connect",
     "frames",
+    "nearest_frame",
     "read_fmp4",
+    "read_timeline",
     "save_png",
     "wait_for_change",
 ]

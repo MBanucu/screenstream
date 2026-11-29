@@ -91,6 +91,36 @@ frame or `None`; `read_fmp4(source)` yields the complete boxes of an init
 segment or a saved file. An unknown protocol major raises a `ProtocolError`
 whose message is a sentence.
 
+### The recording's frame timeline
+
+A recording is an MP4 plus a CSV sidecar. The MP4 stores each frame's position
+in its own timescale; the sidecar names the device clock's reading for each one,
+so a test does not need `ffprobe` to answer "which frame was on screen at
+`device_ns`". The app writes it beside the recording at finalisation:
+`screen-20260101-120000.mp4` gets `screen-20260101-120000.frames.csv`, with
+comment lines for `recording_from_ns` and `timescale` and then
+`number,pts_ms,device_ns` rows. [The app page](app.md#the-frame-timeline-beside-the-recording)
+documents the columns; this page is the reader.
+
+```python
+from screenstream_client import nearest_frame, read_timeline
+
+timeline = read_timeline("out/recordings/screen-20260101-120000.frames.csv")
+print(timeline.recording_from_ns, timeline.timescale, len(timeline.frames))
+
+frame = nearest_frame("out/recordings/screen-20260101-120000.frames.csv", ts_ns)
+if frame is not None:
+    print(frame.number, frame.pts_ms, frame.device_ns)
+```
+
+`read_timeline(source)` accepts a path, a CSV string, bytes, or a text/binary
+file object and returns a `FrameTimeline` of `FramePoint(number, pts_ms,
+device_ns)` rows; `nearest_frame(source, device_ns)` returns the closest row or
+`None` for an empty timeline. A tie goes to the earlier frame. A malformed row
+raises `ValueError` with its line number rather than silently shortening the
+timeline, and a file without the three columns is refused: a mapping that is
+wrong by a row is worse than one that says it cannot be read.
+
 ## The UI stream: snapshots and events
 
 The pixel stream has a sibling on port 7102 while the app's accessibility
