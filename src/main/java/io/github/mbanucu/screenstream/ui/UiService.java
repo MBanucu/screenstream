@@ -57,6 +57,8 @@ public final class UiService extends AccessibilityService {
     private boolean readScheduled;
     private long lastReadAtMs;
     private long latestEventMs;
+    /** Why the next scheduled read runs; the initial read is a start. */
+    private UiTrigger nextTrigger = UiTrigger.CHANGE;
     /** The event whose callback scheduled the pending read, if any. */
     private UiEvent pendingEvent;
 
@@ -101,6 +103,7 @@ public final class UiService extends AccessibilityService {
         // the screen changes gets the screen rather than null.
         synchronized (scheduleLock) {
             latestEventMs = SystemClock.uptimeMillis();
+            nextTrigger = UiTrigger.START;
             if (!readScheduled && handler != null) {
                 readScheduled = true;
                 handler.post(readTask);
@@ -136,6 +139,7 @@ public final class UiService extends AccessibilityService {
             }
             readScheduled = true;
             pendingEvent = record;
+            nextTrigger = UiTrigger.CHANGE;
             long now = SystemClock.uptimeMillis();
             long at = Math.max(now + QUIET_MS, lastReadAtMs + MIN_INTERVAL_MS);
             handler.postAtTime(readTask, at);
@@ -179,6 +183,9 @@ public final class UiService extends AccessibilityService {
         // The stream is fed by this service; there is no producer left when it
         // goes away, so its port goes with it. The pixel capture is not touched.
         UiServer.stop();
+        // No read can arrive after this, so the writer's files are closed while
+        // the process is still alive; a pull then sees a complete index.
+        UiRecorder.stopActive("accessibility off", UI.events());
         // The same lock a read holds, so a read that is already running either
         // finishes before this and is then cleared, or sees the disabled service.
         synchronized (readLock) {
@@ -201,31 +208,31 @@ public final class UiService extends AccessibilityService {
     }
 
     /** The read the worker performs, and the one {@link UI#snapshot} performs. */
-    UiSnapshot readNow(String window, boolean includeSystem) {
-        return readAndPublish(SystemClock.uptimeMillis(), window, includeSystem, null);
+    UiSnapshot readNow(String window, boolean includeSystem, UiTrigger trigger) {
+        return readAndPublish(SystemClock.uptimeMillis(), window, includeSystem, null,
+                trigger);
     }
 
     private void read() {
         long eventMs;
         UiEvent caused;
+        UiTrigger trigger;
         synchronized (scheduleLock) {
             readScheduled = false;
             lastReadAtMs = SystemClock.uptimeMillis();
             eventMs = latestEventMs;
             caused = pendingEvent;
             pendingEvent = null;
+            trigger = nextTrigger;
+            nextTrigger = UiTrigger.CHANGE;
         }
         // readAndPublish assigns the revision before it publishes, so a
         // subscriber that asks the event ring from its callback sees the join.
-        readAndPublish(eventMs, "app", false, caused);
-    }
-
-    private UiSnapshot readAndPublish(long eventMs, String window, boolean includeSystem) {
-        return readAndPublish(eventMs, window, includeSystem, null);
+        readAndPublish(eventMs, "app", false, caused, trigger);
     }
 
     private UiSnapshot readAndPublish(long eventMs, String window, boolean includeSystem,
-            UiEvent caused) {
+            UiEvent caused, UiTrigger trigger) {
         UiSnapshot snapshot;
         synchronized (readLock) {
             // The clock that a frame's timestamp uses; read before the tree so the
@@ -246,7 +253,7 @@ public final class UiService extends AccessibilityService {
                 caused.snapshot(snapshot.revision);
             }
         }
-        UI.publish(snapshot);
+        UI.publish(snapshot, trigger);
         return snapshot;
     }
 

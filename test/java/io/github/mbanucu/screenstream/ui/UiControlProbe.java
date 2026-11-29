@@ -55,7 +55,9 @@ public final class UiControlProbe {
         Reply offStatus = call(methods, "ui_status", Args.EMPTY);
         eq(0, offStatus.code);
         eq("ui=off\nrevision=0\nsnapshot_ns=0\nevents=0\nclients=0\n"
-                + "ui_port=-\nui_clients=0\nui_dropped=0", offStatus.data);
+                + "ui_port=-\nui_clients=0\nui_dropped=0\n"
+                + "record=off\nrecord_path=-\nrecord_format=-\nrecord_n=0\n"
+                + "record_bytes=0\nrecord_max=268435456\nrecord_why=-", offStatus.data);
 
         // --- ui_start/ui_stop are refused while the service is off ----------
         Reply offStart = call(methods, "ui_start", Args.EMPTY);
@@ -243,7 +245,9 @@ public final class UiControlProbe {
         Reply status = call(methods, "ui_status", Args.EMPTY);
         eq(0, status.code);
         eq("ui=on\nrevision=41\nsnapshot_ns=97123456789012\nevents=512\nclients=0\n"
-                + "ui_port=-\nui_clients=0\nui_dropped=0", status.data);
+                + "ui_port=-\nui_clients=0\nui_dropped=0\n"
+                + "record=off\nrecord_path=-\nrecord_format=-\nrecord_n=0\n"
+                + "record_bytes=0\nrecord_max=268435456\nrecord_why=-", status.data);
 
         // --- ui_start binds 7102 by default and is idempotent --------------
         eq(7102, UiServer.PORT);

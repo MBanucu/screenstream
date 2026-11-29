@@ -32,10 +32,11 @@ CONTRACT = ROOT / "docs" / "control-surface.md"
 
 # The Android-free half of both modules. UiService and UI need android.jar and
 # are compiled by the Android build, not here.
-PURE_UI = ("UiFormat.java", "UiNode.java", "UiSnapshot.java", "XmlEncoder.java",
+PURE_UI = ("UiFormat.java", "UiTrigger.java", "UiNode.java", "UiSnapshot.java",
+           "XmlEncoder.java",
            "JsonEncoder.java", "TextEncoder.java", "UiEncoders.java", "UiEvent.java",
-           "UiEventRing.java", "UiFiles.java", "UiMethods.java", "UiWire.java",
-           "UiServer.java", "UiClient.java")
+           "UiEventRing.java", "UiFiles.java", "UiRecorder.java", "UiMethods.java",
+           "UiWire.java", "UiServer.java", "UiClient.java")
 PURE_CONTROL = ("Args.java", "Reply.java", "ControlContract.java")
 
 EVENT_KEYS = {

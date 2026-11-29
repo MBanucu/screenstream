@@ -171,9 +171,12 @@ has no `token` method.
 | `recording` | — | ends the recording, waits for the index, adds `recording_file` |
 | `ui` | `format`, `to`, `scope` | `state=ok`, `format`, `device_ns`, `revision`, `bytes`, `path`; `state=failed` + `why=accessibility off` when the service is off, and `error=refused:` for a `to` outside the app's own files/cache |
 | `ui_events` | `n`, `since` | one `event=<json>` line per accessibility event, newest last |
-| `ui_status` | — | `ui=on\|off`, `revision`, `snapshot_ns`, `events`, `clients`, `ui_port`, `ui_clients`, `ui_dropped` |
-| `ui_start` | `port`, `events`, `formats`, `history` | `state=ok` and the same status fields; `state=failed` + `why=accessibility off` when the service is off |
-| `ui_stop` | — | `state=ok` and the same status fields; idempotent; `state=failed` + `why=accessibility off` when the service is off |
+| `ui_status` | — | `ui=on\|off`, `revision`, `snapshot_ns`, `events`, `clients`, `ui_port`, `ui_clients`, `ui_dropped`, `record`, `record_path`, `record_format`, `record_n`, `record_bytes`, `record_max`, `record_why` |
+| `ui_start` | `port`, `events`, `formats`, `history`, `record`, `record_format`, `record_max`, `record_truncate` | `state=ok` and the same status fields; `state=failed` + `why=accessibility off` when the service is off |
+| `ui_stop` | — | `state=ok` and the same status fields; idempotent; closes a UI recording and leaves its files; `state=failed` + `why=accessibility off` when the service is off |
+| `ui_record` | `format`, `max`, `truncate`, `off` | `state=ok` and the record fields; `off:b:true` stops and leaves the files; `state=failed` + `why=accessibility off` when the service is off |
+| `ui_clear` | — | `state=ok`, `path`, `deleted`; stops a recording and deletes the UI directory; also works with the service off |
+| `ui_marker` | — | `state=ok`, `device_ns`, `revision`, `n`; records a snapshot with trigger `clock`; `why=not recording` when no run is open |
 
 `start` with `port:i:0` asks the kernel for an ephemeral port and reports the one
 it bound. A still screen still produces composited frames, so the synchronous
@@ -193,8 +196,24 @@ asks for an ephemeral one and the reply's `ui_port` is the one bound. It takes
 `xml`, `json` and `text`) and `history:i:N` (replay at most N of the ring's
 events to a new subscriber). A second `ui_start` returns the running stream
 instead of binding again. `ui_stop` is idempotent and leaves the raw/encoded
-ports and any recording untouched. Both refuse with `state=failed` and
-`why=accessibility off`, and neither enables the service.
+ports untouched. Both refuse with `state=failed` and `why=accessibility off`, and
+neither enables the service. `record:b:true` on `ui_start` also starts a UI
+recording, with `record_format:s:json|xml|text|all`,
+`record_max:i:268435456` and `record_truncate:b:false`; `ui_stop` closes it.
+
+`ui_record` writes the same run to `<files>/ui`: `index.csv`
+(`n,device_ns,wall_ms,revision,trigger,bytes,format`), `events.ndjson` (the
+`ui_events` line byte for byte), `ui-NNNNN.<ext>` per snapshot and a
+`latest.<ext>` overwritten atomically. `format` defaults to `json`; `xml`,
+`text` and `all` (one file per encoding) are the other choices. `truncate:b:true`
+deletes the previous run's files and starts at `n=1`; without it the next run
+appends and continues the numbering. `max:i:<bytes>` is a ceiling on the
+directory, 256 MB by default; when the next batch would cross it the writer stops,
+closes both append streams and reports `record=off` with `record_why=ceiling`
+instead of filling the card. `ui_record` with `off:b:true` stops and leaves the
+files; a start without it while a run is open changes nothing. `ui_clear` stops
+the writer and deletes the directory. `ui_marker` records a fresh revision with
+trigger `clock` for aligning a run with another clock.
 
 ## Caller gate and token
 
