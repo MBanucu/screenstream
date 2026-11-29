@@ -112,7 +112,8 @@ class DocsIndexTests(unittest.TestCase):
     def test_the_index_says_the_release_script_owns_the_versions(self):
         flat = " ".join(INDEX.read_text(encoding="utf-8").split())
         self.assertIn("tools/release.sh", flat)
-        self.assertIn("#68", flat)
+        self.assertIn("test/test_release_versions.py", flat)
+        self.assertNotIn("#68", flat)
         self.assertIn("install-line versions", flat.lower())
 
 

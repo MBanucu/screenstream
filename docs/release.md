@@ -304,6 +304,40 @@ The run summary lists the built AARs, APK, wheel and sdist and the checks that
 passed. It is also the check to run after changing this workflow, before a tag
 is cut.
 
+### The bump, tag and notes are one command
+
+`tools/release.sh` writes the same version into `gradle/libs.versions.toml`,
+`client/pyproject.toml`, the README's install line and the install examples in
+[library.md](library.md). It runs the host tests and both library builds, then
+commits, tags and opens the draft:
+
+```bash
+tools/release.sh 0.4.0 --dry-run   # change the files in place, print the plan
+tools/release.sh 0.4.0             # host tests, build.sh, Gradle, commit, tag
+tools/release.sh 0.4.0 --branch    # protected main: branch, push, open a PR
+tools/release.sh 0.4.0 --tag-only  # after that PR merges: tag, open the draft
+```
+
+It refuses a dirty tree, a branch other than `main`, a version that does not
+move forward, and a tag that already exists locally or on `origin`. On `main` it
+waits for the `ci` and `emulator-e2e` runs of the bump commit, because
+`release.yml` refuses a tag whose commit has not passed both. Only then does it
+create the annotated tag and push it. After `prepare` opens the draft, the
+script replaces the body with a short table of the three artifact versions (APK,
+screenstream AAR/control surface and client) followed by GitHub's generated
+notes for the merged pull requests since the previous tag. It never publishes:
+the workflow publishes only after `verify`.
+
+**The generated notes are the changelog.** There is no separate
+`CHANGELOG.md`: the release page already has the merged PRs, and a hand-kept
+second list would drift. If a longer curated history is needed later, start it
+from the generated notes rather than maintaining both.
+
+When `main` becomes protected, the script's `--branch` path stops after opening
+the pull request; merge it, then run `tools/release.sh <version> --tag-only` on
+`main`. That skips the bump and builds, waits for the merge commit's CI and
+emulator runs, and creates the tag and draft.
+
 ## Releasing the app: the APK on GitHub
 
 The app is not a Maven artifact, so its download is a GitHub release asset: the
@@ -397,13 +431,17 @@ both archives:
 1. **Rehearse without a version**: `gh workflow run release.yml -f target=verify`
    builds both libraries, the APK, the wheel and sdist and runs every gate,
    uploading nothing. Do this before the first tag after a workflow change.
-2. **Bump the version** in `gradle/libs.versions.toml` (`projectVersion`) and in
-   `client/pyproject.toml`. They must agree; `test/test_client.py` fails if they
-   do not, and `release.yml` refuses a tag that matches neither.
-3. **Tag the same number and push it**: `git tag -a v<version> -m "screenstream
-   <version>"` and `git push origin v<version>`. That push is the one entry
-   point. The workflow strips the leading `v`, so `v0.2.0` and `0.2.0` are the
-   same version.
+2. **Bump the version**: `tools/release.sh <version>` writes
+   `gradle/libs.versions.toml` (`projectVersion`), `client/pyproject.toml`, the
+   README and the [library](library.md) examples, runs the host tests and both
+   builds, and commits. `test/test_client.py` keeps the catalog and the client
+   agreeing, and `test/test_release_versions.py` fails if an install example
+   drifts. Bumping by hand is the same four files.
+3. **Tag the same number and push it**: `tools/release.sh` does this after the
+   bump commit's `ci` and `emulator-e2e` runs pass, or by hand:
+   `git tag -a v<version> -m "screenstream <version>"` and
+   `git push origin v<version>`. That push is the one entry point. The workflow
+   strips the leading `v`, so `v0.2.0` and `0.2.0` are the same version.
 4. **The draft opens first**: prepare checks the tag against `libs.versions.toml`
    and `client/pyproject.toml` and creates the GitHub release as a draft. A tag
    that matches neither fails before any upload, and leaves no published
