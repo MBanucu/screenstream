@@ -212,7 +212,58 @@ snapshot is at or before that revision; `n:i:0..512` bounds the answer.
 `snapshot_ns`, `events`, `clients`, and `ui_port`, `ui_clients` and
 `ui_dropped`. `ui_port` is the live stream's bound port, or `-` when it is not
 serving; `ui_clients` is the same number as `clients` (kept for #35 readers), and
-`ui_dropped` counts messages dropped for subscribers that fell behind.
+`ui_dropped` counts messages dropped for subscribers that fell behind. The
+`record`, `record_path`, `record_format`, `record_n`, `record_bytes`,
+`record_max` and `record_why` fields describe a file recording; `record_why` is
+`-` while it runs and the one-line reason after it stops.
+
+### Recording a run to files
+
+`ui_record` writes snapshots and events into the app's external files directory,
+so a run can be re-read after the phone is gone. The layout is:
+
+```
+Android/data/$PKG/files/ui/
+  index.csv        n,device_ns,wall_ms,revision,trigger,bytes,format
+  events.ndjson    one #33 event line per line, byte for byte
+  ui-00001.json    one snapshot per n, in the format chosen at record time
+  ui-00002.json
+  latest.json      the newest, overwritten atomically
+```
+
+`trigger` is `start` for the first read of a run, `change` for a debounced
+accessibility change, `request` for an explicit `ui` call and `clock` for a
+`ui_marker`. `wall_ms` is the host-independent wall clock at the read;
+`device_ns` is the value that joins to a frame. A run stops at the byte ceiling
+without filling the card: the writer closes both append streams and `ui_status`
+reports `record=off` and `record_why=ceiling`.
+
+```bash
+# Record json (the default) until stopped, then pull the whole directory.
+adb shell content call --uri $AUTH --method ui_record
+adb shell content call --uri $AUTH --method ui_marker   # optional clock marker
+adb shell content call --uri $AUTH --method ui_record --extra off:b:true
+adb pull "/sdcard/Android/data/$PKG/files/ui" out/ui
+
+# xml, text, or all three files per revision; 64 MB ceiling; start at n=1.
+adb shell content call --uri $AUTH --method ui_record \
+    --extra format:s:all --extra max:i:67108864 --extra truncate:b:true
+
+# Delete the directory (and the one-shot snapshot.<ext> files) when done.
+adb shell content call --uri $AUTH --method ui_clear
+```
+
+`ui_record` takes `format:s:json|xml|text|all` (default `json`),
+`max:i:<bytes>` (default 268435456) and `truncate:b:<true|false>`.
+`off:b:true` closes the files and leaves them; a second start without `truncate`
+returns the run already open, and `truncate` deletes the old run's files before
+starting at `n=1`. The directory is created owner-only, as private as external
+storage allows. One writer thread appends events with a flush per line and writes
+snapshots through a temporary and a rename, so the accessibility thread never
+waits for the disk; a killed process leaves a readable index and event log with
+at most one partial last line. `ui_start` can also start the recording with
+`--extra record:b:true`, `record_format:s:json`, `record_max:i:<bytes>` and
+`record_truncate:b:<true|false>`; `ui_stop` closes it.
 
 ### The live UI stream on 7102
 
@@ -226,12 +277,17 @@ then every newer revision. It takes:
 | `events:b:B` | `true` | send accessibility events as well as snapshots |
 | `formats:s:L` | `json` | comma list of `xml`, `json`, `text`; one snapshot message per format per revision |
 | `history:i:N` | `0` | replay at most the last N events to a new subscriber |
+| `record:b:B` | `false` | also start a UI recording |
+| `record_format:s:L` | `json` | recording format: `xml`, `json`, `text` or `all` |
+| `record_max:i:N` | `268435456` | recording byte ceiling |
+| `record_truncate:b:B` | `false` | delete the previous recording and start at `n=1` |
 
 A second `ui_start` returns the running stream and its `ui_port` instead of
 binding a second port. `ui_stop` is idempotent and does not touch the pixel
-stream, the encoded stream or a recording. Both answer `state=failed` and
-`why=accessibility off` when the service is off, and neither enables it. The
-stream also stops when the accessibility service is destroyed.
+stream or the encoded stream; it closes a UI recording and leaves its files.
+Both answer `state=failed` and `why=accessibility off` when the service is off,
+and neither enables it. The stream also stops when the accessibility service is
+destroyed.
 
 From another machine, forward the UI port the same way as the others:
 
@@ -347,6 +403,14 @@ encoder=                 the encoder component in use, e.g. c2.mtk.avc.encoder
 ui_port=                 the live UI stream's bound port, or - when it is not serving
 ui_clients=              subscribers attached to the live UI stream
 ui_dropped=              messages dropped for UI subscribers that fell behind
+record=                  on or off: whether a UI recording is being written
+record_path=             the UI recording directory, or - when there has been none
+record_format=           json, xml, text or all, or - when there has been none
+record_n=                the newest recorded snapshot number, 0 before the first
+record_bytes=            bytes in the recording directory
+record_max=              the byte ceiling in force
+record_why=              - while recording, otherwise the stop reason (stopped,
+                         ceiling, accessibility off)
 ```
 
 ### The emulator capture gate in CI

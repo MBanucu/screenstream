@@ -10,7 +10,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>The service is the source, and this is the only surface a library caller
  * needs: whether it is on, the latest screen, a synchronous read for a caller
  * already on a worker thread, the three encoders, the bounded event ring, and a
- * subscription for the live stream that #33 and #36 build on.
+ * subscription for the live stream that #33 builds on. {@link UiRecorder} is
+ * fed from the same publish, so a recording sees exactly the revisions a live
+ * subscriber does.
  *
  * <p>Nothing here enables the accessibility service or asks for a permission. A
  * person enables it in the system's accessibility settings; with it off,
@@ -75,7 +77,7 @@ public final class UI {
     }
 
     /**
-     * Read now with an explicit scope.
+     * Read now with an explicit {@code app} or {@code all} scope.
      *
      * <p>{@code app} is the active window's package plus that package's dialogs;
      * {@code all} is every window the service can see. The status and navigation
@@ -83,6 +85,25 @@ public final class UI {
      * in {@code app} scope.
      */
     public static UiSnapshot snapshot(String window, boolean includeSystem) {
+        return snapshot(window, includeSystem, UiTrigger.REQUEST);
+    }
+
+    /**
+     * Read now and say what caused it.
+     *
+     * <p>The trigger is the {@code trigger} column when a recording is on:
+     * {@link UiTrigger#REQUEST} for the {@code ui} one-shot method and
+     * {@link UiTrigger#CLOCK} for a caller's clock marker. A library caller that
+     * simply reads the screen should use {@link #snapshot()}; the recorder treats
+     * that as a request.
+     */
+    public static UiSnapshot snapshot(String window, UiTrigger trigger) {
+        return snapshot(window, false, trigger);
+    }
+
+    /** {@link #snapshot(String, UiTrigger)} with an explicit system-window flag. */
+    public static UiSnapshot snapshot(String window, boolean includeSystem,
+            UiTrigger trigger) {
         UiService service = UiService.bound();
         if (service == null) {
             return null;
@@ -90,7 +111,8 @@ public final class UI {
         String scope = "all".equalsIgnoreCase(window == null ? "" : window.trim())
                 ? "all"
                 : "app";
-        return service.readNow(scope, includeSystem);
+        return service.readNow(scope, includeSystem,
+                trigger == null ? UiTrigger.REQUEST : trigger);
     }
 
     /**
@@ -128,10 +150,15 @@ public final class UI {
     }
 
     static void publish(UiSnapshot snapshot) {
+        publish(snapshot, UiTrigger.CHANGE);
+    }
+
+    static void publish(UiSnapshot snapshot, UiTrigger trigger) {
         // The live socket gets the same revision and the same bytes the library
         // listeners do; this only enqueues, so the accessibility worker never
-        // writes a socket.
+        // writes a socket or a file.
         UiServer.publishActive(snapshot);
+        UiRecorder.recordActive(snapshot, trigger, EVENTS);
         for (Listener listener : LISTENERS) {
             try {
                 listener.onSnapshot(snapshot);

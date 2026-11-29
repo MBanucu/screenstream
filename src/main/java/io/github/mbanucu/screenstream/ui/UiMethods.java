@@ -49,6 +49,15 @@ public final class UiMethods {
         default UiEventRing ring() {
             return null;
         }
+
+        /**
+         * A read with a trigger for the recording's {@code index.csv}; a fake
+         * that does not record can leave the default and only implement
+         * {@link #snapshot(String)}.
+         */
+        default UiSnapshot snapshot(String scope, UiTrigger trigger) {
+            return snapshot(scope);
+        }
     }
 
     /** A path outside the app's own directories; the caller turns it into 400. */
@@ -97,6 +106,12 @@ public final class UiMethods {
                 return start(extras);
             case "ui_stop":
                 return stop();
+            case "ui_record":
+                return record(extras);
+            case "ui_clear":
+                return clear();
+            case "ui_marker":
+                return marker();
             default:
                 return null;
         }
@@ -133,7 +148,7 @@ public final class UiMethods {
             return Reply.keyValue(400, "state", "failed", "why", "accessibility off");
         }
 
-        UiSnapshot snapshot = source.snapshot(scope);
+        UiSnapshot snapshot = source.snapshot(scope, UiTrigger.REQUEST);
         if (snapshot == null) {
             return Reply.keyValue(400, "state", "failed", "why", "no readable window");
         }
@@ -216,10 +231,28 @@ public final class UiMethods {
             return Reply.keyValue(400, "error",
                     "history must be 0.." + UiEventRing.CAPACITY + ", not " + history);
         }
+        boolean record = extras.booleanValue("record", false);
+        List<UiFormat> recordFormats = null;
+        long recordMax = UiRecorder.DEFAULT_MAX_BYTES;
+        boolean recordTruncate = false;
+        if (record) {
+            try {
+                recordFormats = recordFormats(extras.string("record_format"));
+            } catch (IllegalArgumentException refused) {
+                return Reply.keyValue(400, "error", refused.getMessage());
+            }
+            recordMax = extras.longValue("record_max", UiRecorder.DEFAULT_MAX_BYTES);
+            if (recordMax <= 0) {
+                return Reply.keyValue(400, "error",
+                        "record_max must be positive, not " + recordMax);
+            }
+            recordTruncate = extras.booleanValue("record_truncate", false);
+        }
         UiEventRing ring = source.ring();
         if (ring == null) {
             return Reply.keyValue(400, "state", "failed", "why", "no event ring");
         }
+        boolean serving = UiServer.active() != null;
         try {
             UiServer.start(port, extras.booleanValue("events", true), formats, history,
                     source::current, ring);
@@ -228,15 +261,27 @@ public final class UiMethods {
                     "could not listen on 127.0.0.1:" + port + ": "
                             + Reply.oneLine(failed.getMessage()));
         }
+        if (record) {
+            Reply recording = beginRecording(recordFormats, recordMax, recordTruncate);
+            if (recording.code != 0) {
+                // A refused recording must not leave the stream this call just
+                // opened behind; a stream that was already serving stays up.
+                if (!serving) {
+                    UiServer.stop();
+                }
+                return recording;
+            }
+        }
         return Reply.of(0, "state=ok\n" + statusBody());
     }
 
-    /** Stops the stream; safe to call when it is already stopped. */
+    /** Stops the stream and any UI recording; safe to call when both are stopped. */
     private Reply stop() {
         if (!source.available()) {
             return Reply.keyValue(400, "state", "failed", "why", "accessibility off");
         }
         UiServer.stop();
+        UiRecorder.stopActive("stopped", source.ring());
         return Reply.of(0, "state=ok\n" + statusBody());
     }
 
@@ -264,8 +309,157 @@ public final class UiMethods {
         out.append("ui_port=").append(port < 0 ? "-" : String.valueOf(port)).append('\n');
         out.append("ui_clients=").append(clients).append('\n');
         out.append("ui_dropped=").append(dropped).append('\n');
+        UiRecorder recorder = UiRecorder.current();
+        boolean recording = recorder != null && recorder.recording();
+        out.append("record=").append(recording ? "on" : "off").append('\n');
+        out.append("record_path=").append(recorder == null
+                ? "-" : recorder.directory().getAbsolutePath()).append('\n');
+        out.append("record_format=").append(recorder == null
+                ? "-" : recorder.formatLabel()).append('\n');
+        out.append("record_n=").append(recorder == null ? 0 : recorder.lastN()).append('\n');
+        out.append("record_bytes=").append(recorder == null ? 0 : recorder.bytes()).append('\n');
+        out.append("record_max=").append(recorder == null
+                ? UiRecorder.DEFAULT_MAX_BYTES : recorder.maxBytes()).append('\n');
+        String why = "-";
+        if (recording) {
+            why = "-";
+        } else if (recorder != null && recorder.stopReason() != null) {
+            why = recorder.stopReason();
+        }
+        out.append("record_why=").append(Reply.oneLine(why)).append('\n');
         out.setLength(out.length() - 1);
         return out.toString();
+    }
+
+    /**
+     * Starts writing into {@code <files>/ui}, or reports the run already open.
+     *
+     * <p>The current revision is copied first with trigger {@code start}, so a
+     * pull immediately after {@code ui_record} has one row even on a quiet
+     * screen. The writer closes itself at the ceiling and says why; this method
+     * only reports that reason.
+     */
+    private Reply record(Args extras) {
+        if (extras.booleanValue("off", false)) {
+            UiRecorder.stopActive("stopped", source.ring());
+            return Reply.of(0, "state=ok\n" + statusBody());
+        }
+        if (!source.available()) {
+            return Reply.keyValue(400, "state", "failed", "why", "accessibility off");
+        }
+        List<UiFormat> formats;
+        try {
+            formats = recordFormats(extras.string("format"));
+        } catch (IllegalArgumentException refused) {
+            return Reply.keyValue(400, "error", refused.getMessage());
+        }
+        long max = extras.longValue("max", UiRecorder.DEFAULT_MAX_BYTES);
+        if (max <= 0) {
+            return Reply.keyValue(400, "error", "max must be positive, not " + max);
+        }
+        Reply started = beginRecording(formats, max, extras.booleanValue("truncate", false));
+        if (started.code != 0) {
+            return started;
+        }
+        return Reply.of(0, "state=ok\n" + statusBody());
+    }
+
+    /** The common start used by {@code ui_record} and {@code ui_start record:b:true}. */
+    private Reply beginRecording(List<UiFormat> formats, long max, boolean truncate) {
+        UiEventRing ring = source.ring();
+        long newestEvent = 0;
+        if (ring != null) {
+            UiEvent newest = ring.newest();
+            newestEvent = newest == null ? 0 : newest.n;
+        }
+        File directory = new File(defaultRoot, "ui");
+        UiRecorder already = UiRecorder.active();
+        UiRecorder recorder;
+        try {
+            recorder = UiRecorder.start(directory, formats, max, truncate, newestEvent);
+        } catch (IOException failed) {
+            return Reply.keyValue(400, "state", "failed", "why",
+                    "could not record in " + directory + ": "
+                            + Reply.oneLine(failed.getMessage()));
+        } catch (IllegalArgumentException refused) {
+            return Reply.keyValue(400, "error", Reply.oneLine(refused.getMessage()));
+        }
+        if (!recorder.recording()) {
+            return Reply.keyValue(400, "state", "failed", "why",
+                    "recording stopped: " + Reply.oneLine(recorder.stopReason()));
+        }
+        if (recorder == already) {
+            // A second start without truncate joins the run already open; it
+            // does not add a second start row to an index it did not begin.
+            return Reply.of(0, "state=ok\n" + statusBody());
+        }
+        UiSnapshot current = source.current();
+        if (current != null) {
+            recorder.snapshot(current, UiTrigger.START);
+            // The start row is written before the reply, so a ceiling or a disk
+            // refusal on that very first file is reported here, not only later.
+            recorder.awaitIdle();
+        }
+        if (!recorder.recording()) {
+            return Reply.keyValue(400, "state", "failed", "why",
+                    "recording stopped: " + Reply.oneLine(recorder.stopReason()));
+        }
+        return Reply.of(0, "state=ok\n" + statusBody());
+    }
+
+    /**
+     * Deletes the UI directory: the recorded run as well as the one-shot
+     * {@code snapshot.<ext>} files. The caller pulls what it needs before this.
+     */
+    private Reply clear() {
+        UiRecorder.stopActive("cleared", source.ring());
+        File directory = new File(defaultRoot, "ui");
+        int deleted = deleteTree(directory);
+        UiRecorder.forget();
+        if (directory.exists()) {
+            return Reply.keyValue(400, "state", "failed", "why",
+                    "could not delete " + directory);
+        }
+        return Reply.keyValue(0, "state", "ok", "path",
+                directory.getAbsolutePath(), "deleted", deleted);
+    }
+
+    /**
+     * A clock marker: reads now and records the revision with trigger
+     * {@code clock}, so a run can be aligned with another clock.
+     */
+    private Reply marker() {
+        if (!source.available()) {
+            return Reply.keyValue(400, "state", "failed", "why", "accessibility off");
+        }
+        UiRecorder recorder = UiRecorder.active();
+        if (recorder == null) {
+            return Reply.keyValue(400, "state", "failed", "why", "not recording");
+        }
+        UiSnapshot snapshot = source.snapshot("app", UiTrigger.CLOCK);
+        if (snapshot == null) {
+            return Reply.keyValue(400, "state", "failed", "why", "no readable window");
+        }
+        recorder.awaitIdle();
+        return Reply.keyValue(0,
+                "state", "ok",
+                "device_ns", snapshot.device_ns,
+                "revision", snapshot.revision,
+                "n", recorder.lastN());
+    }
+
+    private static int deleteTree(File file) {
+        if (!file.exists()) {
+            return 0;
+        }
+        int deleted = 0;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleted += deleteTree(child);
+            }
+        }
+        return file.delete() ? deleted + 1 : deleted;
     }
 
     /** A comma list of snapshot formats; blank means the documented default json. */
@@ -286,6 +480,34 @@ public final class UiMethods {
             throw new IllegalArgumentException("formats must name at least one of xml, json, text");
         }
         return new ArrayList<>(chosen);
+    }
+
+    /**
+     * The formats a recording writes: one name, a comma list, or {@code all}.
+     *
+     * <p>{@code all} writes one file per snapshot in each of the three
+     * encodings; the index's {@code format} column says {@code all} and its
+     * {@code bytes} is the sum of the three files.
+     */
+    private static List<UiFormat> recordFormats(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return Collections.singletonList(UiFormat.JSON);
+        }
+        String name = value.trim();
+        if ("all".equalsIgnoreCase(name)) {
+            List<UiFormat> all = new ArrayList<>();
+            all.add(UiFormat.XML);
+            all.add(UiFormat.JSON);
+            all.add(UiFormat.TEXT);
+            return all;
+        }
+        for (UiFormat format : UiFormat.values()) {
+            if (UiEncoders.wire(format).equalsIgnoreCase(name)) {
+                return Collections.singletonList(format);
+            }
+        }
+        throw new IllegalArgumentException(
+                "format must be json, xml, text or all, not " + value.trim());
     }
 
     /**
