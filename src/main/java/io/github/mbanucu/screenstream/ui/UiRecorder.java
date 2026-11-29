@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
  * &lt;files&gt;/ui/
  *   index.csv        n,device_ns,wall_ms,revision,trigger,bytes,format
  *   events.ndjson    the #33 event line, byte for byte
+ *   actions.jsonl    one gesture instruction per line, four keys
  *   ui-00001.json    one file per snapshot, named by {@code n}
  *   latest.json      the newest snapshot, overwritten atomically
  * </pre>
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
  *
  * <p>The byte ceiling counts the files in the directory, not the churn of
  * rewriting {@code latest}. When the next batch would cross it, the writer stops
- * itself, closes both append streams and records a one-line reason that
+ * itself, closes the append streams and records a one-line reason that
  * {@code ui_record}/{@code ui_status} report. The card is not filled and the
  * index never names a snapshot whose file was not written.
  *
@@ -54,6 +55,8 @@ public final class UiRecorder {
     public static final String INDEX = "index.csv";
     /** The event log beside the snapshots. */
     public static final String EVENTS = "events.ndjson";
+    /** The instruction log of the gestures a run dispatched. */
+    public static final String ACTIONS = "actions.jsonl";
     private static final String HEADER =
             "n,device_ns,wall_ms,revision,trigger,bytes,format\n";
     private static final Logger LOG =
@@ -61,8 +64,15 @@ public final class UiRecorder {
     private static final Pattern SNAPSHOT =
             Pattern.compile("ui-(\\d+)\\.(?:json|xml|txt)");
     private static final Pattern RECORD_FILE =
-            Pattern.compile("(?:index\\.csv|events\\.ndjson|latest\\.(?:json|xml|txt)"
+            Pattern.compile("(?:index\\.csv|events\\.ndjson|actions\\.jsonl"
+                    + "|latest\\.(?:json|xml|txt)"
                     + "|ui-\\d+\\.(?:json|xml|txt)|\\.?.*\\.tmp)");
+
+    /**
+     * Guards the action file when no recorder owns it: the standalone append
+     * and the writer's own append never open the same file at once.
+     */
+    private static final Object ACTIONS_LOCK = new Object();
 
     private static final Object ACTIVE = new Object();
     private static volatile UiRecorder active;
@@ -81,10 +91,12 @@ public final class UiRecorder {
 
     private FileOutputStream indexOut;
     private FileOutputStream eventsOut;
+    private FileOutputStream actionsOut;
     private Thread writer;
     private long nextN = 1;
     private volatile long lastN;
     private volatile long eventsWritten;
+    private volatile long actionsWritten;
     private volatile long bytesUsed;
     private volatile long lastQueuedEventN;
     private volatile boolean stopping;
@@ -107,7 +119,7 @@ public final class UiRecorder {
      *
      * @param lastEventN the newest event already in the ring; older events are
      *                   history from before this run and are not written
-     * @throws IOException when the directory or one of the two append streams
+     * @throws IOException when the directory or the append streams
      *                     cannot be opened
      */
     public static UiRecorder start(File directory, List<UiFormat> formats, long maxBytes,
@@ -178,6 +190,64 @@ public final class UiRecorder {
         UiRecorder running = active;
         if (running != null) {
             running.record(snapshot, trigger, ring);
+        }
+    }
+
+    /**
+     * Appends one instruction record to {@code <directory>/actions.jsonl}.
+     *
+     * <p>While a recording is open the active writer's thread does it, so a
+     * gesture never waits for the disk. With no recording open there is no
+     * writer to borrow; the caller is the control-provider thread, never the
+     * accessibility callback, so a short append-and-flush there is safe and is
+     * what keeps a sequence's actions on file even when nobody asked for a run.
+     *
+     * <p>A failure to write is swallowed on purpose: the control reply is the
+     * authoritative result of the gesture, and a full card must not turn a tap
+     * that landed into a reported failure.
+     */
+    static void recordAction(File directory, UiAction action) {
+        if (action == null) {
+            return;
+        }
+        UiRecorder running = active;
+        if (running != null && running.enqueueAction(action)) {
+            return;
+        }
+        appendAction(directory, action);
+    }
+
+    private boolean enqueueAction(UiAction action) {
+        synchronized (queueLock) {
+            if (stopping || closed) {
+                return false;
+            }
+            queue.add(new ActionCommand(action));
+            return true;
+        }
+    }
+
+    /** The no-recording append; one open, one line, one flush, one close. */
+    private static void appendAction(File directory, UiAction action) {
+        if (directory == null) {
+            return;
+        }
+        synchronized (ACTIONS_LOCK) {
+            try {
+                if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+                    return;
+                }
+                File file = new File(directory, ACTIONS);
+                boolean fresh = file.length() == 0;
+                try (FileOutputStream out = new FileOutputStream(file, true)) {
+                    if (!fresh) {
+                        startLine(out, file);
+                    }
+                    write(out, action.json() + "\n");
+                }
+            } catch (IOException ignored) {
+                // See the method comment: the reply already says what happened.
+            }
         }
     }
 
@@ -284,6 +354,11 @@ public final class UiRecorder {
         return eventsWritten;
     }
 
+    /** Action lines written. */
+    public long actionsWritten() {
+        return actionsWritten;
+    }
+
     /** The bytes the recording directory held when it was last changed. */
     public long bytes() {
         return bytesUsed;
@@ -322,6 +397,7 @@ public final class UiRecorder {
         File index = new File(directory, INDEX);
         boolean freshIndex = index.length() == 0;
         File events = new File(directory, EVENTS);
+        File actions = new File(directory, ACTIONS);
         try {
             indexOut = new FileOutputStream(index, true);
             if (freshIndex) {
@@ -334,13 +410,20 @@ public final class UiRecorder {
             if (events.length() > 0) {
                 bytesUsed += startLine(eventsOut, events);
             }
+
+            actionsOut = new FileOutputStream(actions, true);
+            if (actions.length() > 0) {
+                bytesUsed += startLine(actionsOut, actions);
+            }
         } catch (IOException failed) {
-            // A half-open pair would keep the directory marked as recording with
-            // no writer; close both and let the control reply say what failed.
+            // A half-open set would keep the directory marked as recording with
+            // no writer; close them and let the control reply say what failed.
             closeQuietly(indexOut);
             closeQuietly(eventsOut);
+            closeQuietly(actionsOut);
             indexOut = null;
             eventsOut = null;
+            actionsOut = null;
             throw failed;
         }
 
@@ -477,6 +560,8 @@ public final class UiRecorder {
                     writeSnapshot((SnapshotCommand) command);
                 } else if (command instanceof EventsCommand) {
                     writeEvents((EventsCommand) command);
+                } else if (command instanceof ActionCommand) {
+                    writeAction((ActionCommand) command);
                 } else if (command instanceof Barrier) {
                     ((Barrier) command).latch.countDown();
                 } else if (command instanceof StopCommand) {
@@ -577,6 +662,27 @@ public final class UiRecorder {
         }
     }
 
+    /**
+     * One action line, flushed at once. The log is small and a caller reads it
+     * right after a sequence, so a buffered tail would be a missing instruction.
+     */
+    private void writeAction(ActionCommand command) throws IOException {
+        byte[] line = (command.action.json() + "\n").getBytes(StandardCharsets.UTF_8);
+        synchronized (ACTIONS_LOCK) {
+            if (actionsOut == null) {
+                return;
+            }
+            if (bytesUsed + line.length > maxBytes) {
+                finish("ceiling");
+                return;
+            }
+            actionsOut.write(line);
+            actionsOut.flush();
+            bytesUsed += line.length;
+            actionsWritten++;
+        }
+    }
+
     private File latest(UiFormat format) {
         return new File(directory, "latest." + UiEncoders.extension(format));
     }
@@ -597,8 +703,10 @@ public final class UiRecorder {
             closed = true;
             closeQuietly(indexOut);
             closeQuietly(eventsOut);
+            closeQuietly(actionsOut);
             indexOut = null;
             eventsOut = null;
+            actionsOut = null;
         }
         LOG.info("ui record stopped: " + stopReason);
     }
@@ -681,6 +789,14 @@ public final class UiRecorder {
 
         EventsCommand(List<UiEvent> events) {
             this.events = events;
+        }
+    }
+
+    private static final class ActionCommand implements Command {
+        final UiAction action;
+
+        ActionCommand(UiAction action) {
+            this.action = action;
         }
     }
 

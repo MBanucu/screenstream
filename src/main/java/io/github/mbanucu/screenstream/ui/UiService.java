@@ -2,8 +2,11 @@ package io.github.mbanucu.screenstream.ui;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -33,6 +36,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * accessibility settings, or the documented secure-settings recipe. With it
  * disabled, the pixel stream, the control surface and the permissions are
  * exactly what they were.
+ *
+ * <p>The same service is the input half. {@code canPerformGestures} lets it
+ * dispatch a tap or a swipe, and {@code getRootInActiveWindow()} gives the
+ * focused field for text; both are behind the same grant and are not reachable
+ * while the service is off. {@link GestureDriver} adapts them to the plain
+ * {@link UiSequenceRunner} the control methods use.
  */
 public final class UiService extends AccessibilityService {
 
@@ -42,6 +51,20 @@ public final class UiService extends AccessibilityService {
     private static final long QUIET_MS = 100;
     /** At most one read per this interval, so a storm cannot exceed 10 Hz. */
     private static final long MIN_INTERVAL_MS = 100;
+    /** How long a tap is pressed, as the capture app does. */
+    private static final int TAP_MS = 50;
+    /**
+     * How long past a gesture's own duration the platform is given to say it
+     * finished. A gesture that misses this bound is reported, not retried.
+     */
+    private static final long GESTURE_SLACK_MS = 2000;
+
+    /**
+     * Serialises every dispatched gesture in the process: two strokes in flight
+     * at once are one multi-touch gesture, so the next one waits for the
+     * platform's word about the last.
+     */
+    private static final UiGestureGate GESTURES = new UiGestureGate();
 
     /** The enabled service, or null while the system is not handing it work. */
     private static volatile UiService instance;
@@ -52,6 +75,9 @@ public final class UiService extends AccessibilityService {
 
     private final Object readLock = new Object();
     private final Object scheduleLock = new Object();
+    /** Wakes a wait as soon as an event arrives, not only on its next poll. */
+    private final Object eventSignal = new Object();
+    private long eventTicks;
     private HandlerThread worker;
     private Handler handler;
     private boolean readScheduled;
@@ -130,6 +156,12 @@ public final class UiService extends AccessibilityService {
                 text(event.getClassName()),
                 contentChanges(event.getContentChangeTypes()),
                 event.getWindowId());
+        synchronized (eventSignal) {
+            // A sequence wait polls at most every 100 ms; this is what lets it
+            // react the moment the screen does instead.
+            eventTicks++;
+            eventSignal.notifyAll();
+        }
         synchronized (scheduleLock) {
             latestEventMs = eventMs;
             if (readScheduled) {
@@ -213,6 +245,33 @@ public final class UiService extends AccessibilityService {
                 trigger);
     }
 
+    /**
+     * The read a sequence's poll performs: the tree as it is now, with no new
+     * revision, no publish and no recording row.
+     *
+     * <p>A wait can look ten times a second; publishing those looks would fill
+     * the index and the live port with revisions nobody asked for. The one read
+     * at the end of a sequence does publish, so the reply's revision names a
+     * snapshot a caller can pull.
+     */
+    UiSnapshot readProbe() {
+        synchronized (readLock) {
+            if (instance != this) {
+                return null;
+            }
+            long deviceNs = SystemClock.elapsedRealtimeNanos();
+            UiSnapshot previous = current;
+            long eventMs = previous == null ? SystemClock.uptimeMillis()
+                    : previous.event_time_ms;
+            Tree tree = readTree("app", false);
+            if (tree == null || instance != this) {
+                return null;
+            }
+            return new UiSnapshot(deviceNs, eventMs, 0, tree.screen, tree.rotation,
+                    tree.pkg, "app", tree.root);
+        }
+    }
+
     private void read() {
         long eventMs;
         UiEvent caused;
@@ -255,6 +314,198 @@ public final class UiService extends AccessibilityService {
         }
         UI.publish(snapshot, trigger);
         return snapshot;
+    }
+
+    //
+    // --- gestures ----------------------------------------------------------
+
+    /** The driver a sequence runs against, or null when this service is not bound. */
+    UiSequenceRunner.Driver gestureDriver() {
+        return instance == this ? new GestureDriver() : null;
+    }
+
+    /** A tap at a point: press, hold for {@value #TAP_MS} ms, release. */
+    String tap(int x, int y) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        return stroke(path, TAP_MS);
+    }
+
+    /** A straight drag from one point to another over {@code ms}. */
+    String swipe(int x1, int y1, int x2, int y2, int ms) {
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        return stroke(path, Math.max(1, ms));
+    }
+
+    /**
+     * Dispatch one stroke and wait for the platform's result, serialised with
+     * every other stroke in the process.
+     *
+     * <p>The gate never retries: a second dispatch after an unknown outcome is
+     * a second tap. The bound is the stroke's own duration plus
+     * {@value #GESTURE_SLACK_MS} ms.
+     */
+    private String stroke(Path path, int ms) {
+        GestureDescription description;
+        try {
+            description = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, ms))
+                    .build();
+        } catch (RuntimeException refused) {
+            return "the gesture could not be built ("
+                    + refused.getClass().getSimpleName() + ")";
+        }
+        return GESTURES.run(callback -> dispatchGesture(description,
+                new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gesture) {
+                        callback.finished(true);
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gesture) {
+                        callback.finished(false);
+                    }
+                }, null), ms + GESTURE_SLACK_MS);
+    }
+
+    /**
+     * Text into the field that has the input focus, the way a keyboard would:
+     * an accessibility action replaces the whole value, so there is nothing to
+     * clear first.
+     */
+    String text(String value) {
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                value);
+        // The focus can be a moment behind the dialog that was just tapped.
+        for (int attempt = 0; attempt < 6; attempt++) {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            AccessibilityNodeInfo field = root == null ? null
+                    : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (field != null && field.isEditable()
+                    && field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                return null;
+            }
+            SystemClock.sleep(80);
+        }
+        return "no editable field has the input focus";
+    }
+
+    String back() {
+        return global(GLOBAL_ACTION_BACK, "back");
+    }
+
+    String home() {
+        return global(GLOBAL_ACTION_HOME, "home");
+    }
+
+    private String global(int action, String name) {
+        return performGlobalAction(action) ? null
+                : "the phone would not take the " + name + " action";
+    }
+
+    /** How long the screen has said nothing, on the event clock. */
+    long stillMs() {
+        synchronized (scheduleLock) {
+            return Math.max(0, SystemClock.uptimeMillis() - latestEventMs);
+        }
+    }
+
+    /** Sleep up to {@code ms}, returning early when an event arrives. */
+    void await(long ms) {
+        long until = SystemClock.uptimeMillis() + Math.max(1, ms);
+        synchronized (eventSignal) {
+            long seen = eventTicks;
+            while (eventTicks == seen) {
+                long left = until - SystemClock.uptimeMillis();
+                if (left <= 0) {
+                    return;
+                }
+                try {
+                    eventSignal.wait(left);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Events seen since the process started; the counter never wraps in a run. */
+    long eventsSeen() {
+        UiEvent newest = UI.events().newest();
+        return newest == null ? 0 : newest.n;
+    }
+
+    /** The real device side of {@link UiSequenceRunner.Driver}. */
+    private final class GestureDriver implements UiSequenceRunner.Driver {
+        @Override
+        public UiSnapshot probe() {
+            return readProbe();
+        }
+
+        @Override
+        public UiSnapshot read() {
+            return readNow("app", false, UiTrigger.REQUEST);
+        }
+
+        @Override
+        public UiSnapshot current() {
+            return latest();
+        }
+
+        @Override
+        public long nowNs() {
+            return SystemClock.elapsedRealtimeNanos();
+        }
+
+        @Override
+        public long nowMs() {
+            return SystemClock.uptimeMillis();
+        }
+
+        @Override
+        public String tap(int x, int y) {
+            return UiService.this.tap(x, y);
+        }
+
+        @Override
+        public String swipe(int x1, int y1, int x2, int y2, int ms) {
+            return UiService.this.swipe(x1, y1, x2, y2, ms);
+        }
+
+        @Override
+        public String text(String value) {
+            return UiService.this.text(value);
+        }
+
+        @Override
+        public String back() {
+            return UiService.this.back();
+        }
+
+        @Override
+        public String home() {
+            return UiService.this.home();
+        }
+
+        @Override
+        public void await(long ms) {
+            UiService.this.await(ms);
+        }
+
+        @Override
+        public long events() {
+            return eventsSeen();
+        }
+
+        @Override
+        public long stillMs() {
+            return UiService.this.stillMs();
+        }
     }
 
     //

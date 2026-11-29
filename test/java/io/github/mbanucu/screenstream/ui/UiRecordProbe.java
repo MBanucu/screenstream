@@ -46,12 +46,14 @@ public final class UiRecordProbe {
         ceiling(out.resolve("ceiling").toFile());
         killed(out.resolve("killed").toFile());
         control(out.resolve("control").toFile());
+        standalone(out.resolve("standalone").toFile());
 
         Files.write(out.resolve("summary.txt"),
                 (String.join("\n", SUMMARY) + "\n").getBytes(StandardCharsets.UTF_8));
         System.out.println("ui record: index, events, atomic latest, all formats checked");
         System.out.println("ui record: ceiling, truncation/continuation, killed shape checked");
         System.out.println("ui record: ui_record/ui_clear/ui_marker/ui_start replies checked");
+        System.out.println("ui record: actions.jsonl rows checked");
     }
 
     /** Index, events, latest, all three encodings and redaction. */
@@ -77,6 +79,15 @@ public final class UiRecordProbe {
         recorder.record(first, UiTrigger.START, Collections.emptyList());
         recorder.record(second, UiTrigger.CHANGE, Collections.singletonList(event));
         check(recorder.awaitIdle(), "the writer did not drain the json batch");
+        UiRecorder.recordAction(jsonDir, new UiAction(97123456789012L, 97123456789062L,
+                "tap", "tap 540 1200"));
+        UiRecorder.recordAction(jsonDir, new UiAction(97123456789070L, 97123456789100L,
+                "expect", "expect text=Done — failed"));
+        check(recorder.awaitIdle(), "the writer did not drain the action batch");
+        check(recorder.actionsWritten() == 2,
+                "the recorder wrote " + recorder.actionsWritten() + " actions");
+        note("actions_dir", jsonDir.getAbsolutePath());
+        note("actions_written", recorder.actionsWritten());
         check(new File(jsonDir, "ui-00001.json").isFile(), "snapshot 1 is missing");
         check(new File(jsonDir, "ui-00002.json").isFile(), "snapshot 2 is missing");
         check(sameFile(new File(jsonDir, "ui-00002.json"),
@@ -353,6 +364,18 @@ public final class UiRecordProbe {
                 "status still names a cleared directory: " + afterClear.data);
         note("after_clear", afterClear.data.replace("\n", " | "));
         note("control_dir", new File(files, "ui").getAbsolutePath());
+    }
+
+    /** With no recording open, an action still lands in the UI directory. */
+    private static void standalone(File root) throws Exception {
+        UiRecorder.stopActive("probe", null);
+        File dir = new File(root, "ui");
+        check(UiRecorder.active() == null, "a recorder was still active for the standalone write");
+        UiRecorder.recordAction(dir, new UiAction(5000L, 5100L, "back", "back"));
+        File actions = new File(dir, UiRecorder.ACTIONS);
+        check(actions.isFile(), "the standalone action file is missing");
+        check(read(actions).endsWith("\n"), "the standalone action line is not terminated");
+        note("standalone_dir", dir.getAbsolutePath());
     }
 
     private static Reply call(UiMethods methods, String method, Args args) {

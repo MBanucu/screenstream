@@ -177,6 +177,9 @@ has no `token` method.
 | `ui_record` | `format`, `max`, `truncate`, `off` | `state=ok` and the record fields; `off:b:true` stops and leaves the files; `state=failed` + `why=accessibility off` when the service is off |
 | `ui_clear` | — | `state=ok`, `path`, `deleted`; stops a recording and deletes the UI directory; also works with the service off |
 | `ui_marker` | — | `state=ok`, `device_ns`, `revision`, `n`; records a snapshot with trigger `clock`; `why=not recording` when no run is open |
+| `ui_tap` | `x`, `y` | `result`, `state`, `step`, `steps`, `instruction`, `why`, `revision`, `device_ns`; one `tap x y` instruction |
+| `ui_swipe` | `x1`, `y1`, `x2`, `y2`, `ms` | the same fields for one `swipe` instruction; `ms` defaults to 200 and is at most 5000 |
+| `ui_sequence` | `script` (or the positional `arg`) | the same fields for the whole script; `script` is the semicolon-separated capture-app grammar |
 
 `start` with `port:i:0` asks the kernel for an ephemeral port and reports the one
 it bound. A still screen still produces composited frames, so the synchronous
@@ -209,11 +212,24 @@ recording, with `record_format:s:json|xml|text|all`,
 deletes the previous run's files and starts at `n=1`; without it the next run
 appends and continues the numbering. `max:i:<bytes>` is a ceiling on the
 directory, 256 MB by default; when the next batch would cross it the writer stops,
-closes both append streams and reports `record=off` with `record_why=ceiling`
+closes the append streams and reports `record=off` with `record_why=ceiling`
 instead of filling the card. `ui_record` with `off:b:true` stops and leaves the
 files; a start without it while a run is open changes nothing. `ui_clear` stops
 the writer and deletes the directory. `ui_marker` records a fresh revision with
 trigger `clock` for aligning a run with another clock.
+
+`ui_tap`, `ui_swipe` and `ui_sequence` drive the phone through the same
+accessibility grant; with the service off they answer `result=2` and
+`why=accessibility off` and dispatch nothing. `result` is the capture app's code:
+`0` done, `1` a step failed, `2` refused (bad script, a sequence already running,
+or the service off). A failed step reports its 1-based `step`, the `instruction`
+as written, a one-line `why`, and the `revision`/`device_ns` read at the failure;
+on success those instruction fields are empty. The grammar, selectors, the
+per-gesture bound and the no-retry rule are in
+[ui-stream.md](ui-stream.md#gestures). Every instruction is also appended to
+`<files>/ui/actions.jsonl` (one object with `start_ns`, `end_ns`, `kind`,
+`detail`), whether or not a snapshot recording is open; a running recorder's
+writer thread writes it, and the file joins to `index.csv` by `device_ns`.
 
 ## Caller gate and token
 

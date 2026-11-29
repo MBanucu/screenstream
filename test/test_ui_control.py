@@ -36,6 +36,8 @@ PURE_UI = ("UiFormat.java", "UiTrigger.java", "UiNode.java", "UiSnapshot.java",
            "XmlEncoder.java",
            "JsonEncoder.java", "TextEncoder.java", "UiEncoders.java", "UiEvent.java",
            "UiEventRing.java", "UiFiles.java", "UiRecorder.java", "UiMethods.java",
+           "UiAction.java", "UiSelector.java", "UiInstruction.java", "UiSequence.java",
+           "UiOutcome.java", "UiGestureGate.java", "UiSequenceRunner.java",
            "UiWire.java", "UiServer.java", "UiClient.java")
 PURE_CONTROL = ("Args.java", "Reply.java", "ControlContract.java")
 

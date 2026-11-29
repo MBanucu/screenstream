@@ -6,11 +6,15 @@
      never missed. flagReportViewIds: resource-id, which the XML consumers look a
      control up by. flagRetrieveInteractiveWindows: getWindows(), which is how the
      app's dialogs and window=all are read. canRetrieveWindowContent: the tree.
-     60 ms: the framework's event coalescing, short enough that the 100 ms quiet
-     debounce in UiService is the only delay a caller notices. -->
+     canPerformGestures: dispatchGesture(), which is the input half; it is only
+     live while this same service is enabled, and enabling it is still the
+     system's settings screen, never a control call. 60 ms: the framework's event
+     coalescing, short enough that the 100 ms quiet debounce in UiService is the
+     only delay a caller notices. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
     android:notificationTimeout="60" />

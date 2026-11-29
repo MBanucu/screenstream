@@ -16,6 +16,7 @@ import io.github.mbanucu.screenstream.ui.UI;
 import io.github.mbanucu.screenstream.ui.UiEvent;
 import io.github.mbanucu.screenstream.ui.UiEventRing;
 import io.github.mbanucu.screenstream.ui.UiMethods;
+import io.github.mbanucu.screenstream.ui.UiSequenceRunner;
 import io.github.mbanucu.screenstream.ui.UiSnapshot;
 import io.github.mbanucu.screenstream.ui.UiTrigger;
 
@@ -62,7 +63,8 @@ import io.github.mbanucu.screenstream.ui.UiTrigger;
  * <p>The methods are {@code status}, {@code grant}, {@code start}, {@code stop},
  * {@code record}, {@code recording}, and the UI set {@code ui}, {@code
  * ui_events}, {@code ui_status}, {@code ui_start}, {@code ui_stop}, {@code
- * ui_record}, {@code ui_clear} and {@code ui_marker}. The UI methods never
+ * ui_record}, {@code ui_clear}, {@code ui_marker}, {@code ui_tap}, {@code
+ * ui_swipe} and {@code ui_sequence}. The UI methods never
  * enable the accessibility service: with it off, {@code ui} says {@code
  * state=failed} and {@code why=accessibility off}, and so do {@code
  * ui_start}/{@code ui_stop}. {@code ui} writes the snapshot to a file and
@@ -70,8 +72,10 @@ import io.github.mbanucu.screenstream.ui.UiTrigger;
  * {@code ui_events} serves at most the last 512 events, newest last;
  * {@code ui_start} opens the live snapshots-and-events port, 7102 by default,
  * and {@code ui_record} writes the same run to {@code files/ui} with an index,
- * an event log and one file per snapshot. {@code grant} changes nothing: the
- * app-op is set by adb, not by an app that has no shell identity.
+ * an event log and one file per snapshot. The gesture methods use the same
+ * grant: {@code ui_sequence} runs the capture app's instruction grammar, and
+ * every instruction lands in {@code actions.jsonl}. {@code grant} changes
+ * nothing: the app-op is set by adb, not by an app that has no shell identity.
  *
  * <p>Only adb shell, root, system and the app itself may call it; that gate, the
  * reply format and the escaping live in {@code io.github.mbanucu.control} (the
@@ -103,7 +107,7 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
 
     @Override
     protected String usage() {
-        return "status, grant, start, stop, record, recording, ui, ui_events, ui_status, ui_start, ui_stop, ui_record, ui_clear or ui_marker";
+        return "status, grant, start, stop, record, recording, ui, ui_events, ui_status, ui_start, ui_stop, ui_record, ui_clear, ui_marker, ui_tap, ui_swipe or ui_sequence";
     }
 
     @Override
@@ -143,6 +147,9 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
             case "ui_record":
             case "ui_clear":
             case "ui_marker":
+            case "ui_tap":
+            case "ui_swipe":
+            case "ui_sequence":
                 return ui().handle(method, extras);
             default:
                 // The base turns null into the same 400 unknown-method sentence
@@ -189,6 +196,11 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
         @Override
         public UiEventRing ring() {
             return UI.events();
+        }
+
+        @Override
+        public UiSequenceRunner.Driver gestures() {
+            return UI.gestures();
         }
     };
 

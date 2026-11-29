@@ -209,6 +209,27 @@ class UiStreamDocsTests(unittest.TestCase):
         self.assertEqual(42, event.snapshot)
         self.assertEqual((), event.change_types)
 
+    def test_the_gestures_contract_is_on_the_page(self):
+        text = page()
+        for instruction in ("`tap x y`", "`tap-id ID`", "`tap-text TEXT`",
+                            "`swipe x1 y1 x2 y2 ms`", "`text VALUE`", "`back`",
+                            "`home`", "`wait SELECTOR [ms]`", "`wait-gone",
+                            "`wait-change", "`wait-quiet", "`expect SELECTOR`",
+                            "`expect-gone SELECTOR`"):
+            self.assertIn(instruction, text)
+        for matcher in ("id=NAME", "text=VALUE", "contains=VALUE", "desc=VALUE",
+                        "class=VALUE", "xml=FRAGMENT"):
+            self.assertIn(matcher, text)
+        flat = " ".join(text.split())
+        self.assertIn("two strokes at once are one multi-touch gesture", flat)
+        self.assertIn("gesture timeout after N ms", flat)
+        self.assertIn("outside the snapshot's `screen` bounds", flat)
+        self.assertIn("not dispatched again", flat)
+        self.assertIn("actions.jsonl", text)
+        self.assertIn("start_ns", text)
+        self.assertIn("result=2", text)
+        self.assertIn("canPerformGestures", text)
+
     def test_the_links_resolve_and_the_pages_link_back(self):
         text = page()
         for target in re.findall(r"\]\(([^)\s]+)\)", text):
