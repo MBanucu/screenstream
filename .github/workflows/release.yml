@@ -589,23 +589,86 @@ jobs:
 
       # The bundle is what was signed and uploaded. Keeping it on the run makes
       # the audit possible after Central has permanently accepted it.
+      #
+      # A re-run of an already-published version exits before building, so there
+      # is no new bundle to keep; that is not a failure.
       - name: Keep the signed Maven bundles
         uses: actions/upload-artifact@v4
         with:
           name: maven-bundles
           path: out/*-bundle.zip
           retention-days: 90
-          if-no-files-found: error
+          if-no-files-found: warn
 
-      # The AARs and their sources/javadoc are attached to the GitHub release too,
-      # so one page carries all three user-facing artifacts.
+      # upload-artifact keeps paths relative to the least common ancestor of the
+      # uploaded paths. Both m2repo trees have the repository root as their
+      # ancestor, which would recreate build/m2repo/... under the artifact and
+      # leave the assets job with directories instead of the release files. Stage
+      # the ten files in one flat directory first, so every name lands at the
+      # artifact root.
+      - name: Stage the release-page files flat
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          version=${VERSION#v}
+          flat="$GITHUB_WORKSPACE/release-assets"
+          base=https://repo1.maven.org/maven2/io/github/mbanucu
+          rm -rf "$flat"
+          mkdir -p "$flat"
+
+          # On a backfill publish.sh answers already-published before it builds,
+          # so the m2repo tree may not exist. Central is authoritative then; retry
+          # a bounded time because the published repository's CDN can lag.
+          fetch() {
+            local url=$1 name=$2 code=""
+            for _ in $(seq 1 30); do
+              code=$(curl -sS -o "$flat/$name.tmp" -w '%{http_code}' "$url" || true)
+              if [ "$code" = "200" ]; then
+                mv "$flat/$name.tmp" "$flat/$name"
+                return 0
+              fi
+              sleep 10
+            done
+            rm -f "$flat/$name.tmp"
+            echo "::error::$url last answered ${code:-no response}" >&2
+            return 1
+          }
+
+          stage() {
+            local artifact=$1 src=$2 name
+            for suffix in .aar .pom .module -sources.jar -javadoc.jar; do
+              name="$artifact-$version$suffix"
+              if [ -f "$src/$name" ]; then
+                cp "$src/$name" "$flat/$name"
+              else
+                echo "not built in this run; fetching $name from Central"
+                fetch "$base/$artifact/$version/$name" "$name"
+              fi
+            done
+          }
+
+          stage android-control-surface \
+            "$GITHUB_WORKSPACE/android-control-surface/build/m2repo/io/github/mbanucu/android-control-surface/$version"
+          stage screenstream \
+            "$GITHUB_WORKSPACE/build/m2repo/io/github/mbanucu/screenstream/$version"
+
+          count=$(find "$flat" -maxdepth 1 -type f \( -name '*.aar' -o \
+            -name '*.pom' -o -name '*.module' -o -name '*-sources.jar' -o \
+            -name '*-javadoc.jar' \) | wc -l)
+          if [ "$count" -ne 10 ]; then
+            echo "::error::expected 10 release files, found $count"
+            find "$flat" -maxdepth 1 -type f -printf '%f\n' | sort >&2
+            exit 1
+          fi
+          find "$flat" -maxdepth 1 -type f -printf '%f\n' | sort \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the AARs for the release page
         uses: actions/upload-artifact@v4
         with:
           name: maven-artifacts
-          path: |
-            build/m2repo/io/github/mbanucu/screenstream/${{ needs.prepare.outputs.version }}/*
-            android-control-surface/build/m2repo/io/github/mbanucu/android-control-surface/${{ needs.prepare.outputs.version }}/*
+          path: release-assets/
           retention-days: 90
           if-no-files-found: error
 
@@ -1099,6 +1162,21 @@ jobs:
           gh release download "$TAG" --dir assets --clobber \
             --pattern "screenstream-$VERSION.apk*"
 
+      # download-artifact restores the upload's relative paths. The Maven upload
+      # stages a flat directory on purpose, so anything below the top level means
+      # the packaging regressed and the SBOM, checksums, attestation and upload
+      # would silently skip the AARs. Fail before any of them run.
+      - name: The downloaded assets are flat
+        run: |
+          set -euo pipefail
+          dirs=$(find assets -mindepth 1 -type d | wc -l)
+          if [ "$dirs" -ne 0 ]; then
+            echo "::error::an artifact restored subdirectories; upload a flat staging directory"
+            find assets -mindepth 1 -type d >&2
+            exit 1
+          fi
+          find assets -maxdepth 1 -type f -printf '%f\n' | sort
+
       - name: Generate the SBOM
         run: |
           set -euo pipefail
@@ -1132,10 +1210,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG" assets/* --clobber
+          # Only top-level regular files: a directory in this glob would make
+          # gh upload a tree, and the release page expects named assets.
+          mapfile -t files < <(find assets -maxdepth 1 -type f -print | sort)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::there is nothing to attach"
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
           {
             echo "### release assets for $TAG"
-            find assets -maxdepth 1 -type f -printf '%f\n' | sort | sed 's/^/- /'
+            printf '%s\n' "${files[@]##*/}" | sed 's/^/- /'
             echo
             echo "Verify a download with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
           } >>"$GITHUB_STEP_SUMMARY"
