@@ -176,6 +176,9 @@ public final class UiService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        // The stream is fed by this service; there is no producer left when it
+        // goes away, so its port goes with it. The pixel capture is not touched.
+        UiServer.stop();
         // The same lock a read holds, so a read that is already running either
         // finishes before this and is then cleared, or sees the disabled service.
         synchronized (readLock) {

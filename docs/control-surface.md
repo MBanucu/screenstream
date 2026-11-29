@@ -158,7 +158,9 @@ has no `token` method.
 | `recording` | — | ends the recording, waits for the index, adds `recording_file` |
 | `ui` | `format`, `to`, `scope` | `state=ok`, `format`, `device_ns`, `revision`, `bytes`, `path`; `state=failed` + `why=accessibility off` when the service is off, and `error=refused:` for a `to` outside the app's own files/cache |
 | `ui_events` | `n`, `since` | one `event=<json>` line per accessibility event, newest last |
-| `ui_status` | — | `ui=on\|off`, `revision`, `snapshot_ns`, `events`, `clients` |
+| `ui_status` | — | `ui=on\|off`, `revision`, `snapshot_ns`, `events`, `clients`, `ui_port`, `ui_clients`, `ui_dropped` |
+| `ui_start` | `port`, `events`, `formats`, `history` | `state=ok` and the same status fields; `state=failed` + `why=accessibility off` when the service is off |
+| `ui_stop` | — | `state=ok` and the same status fields; idempotent; `state=failed` + `why=accessibility off` when the service is off |
 
 `start` with `port:i:0` asks the kernel for an ephemeral port and reports the one
 it bound. A still screen still produces composited frames, so the synchronous
@@ -171,6 +173,15 @@ app's external files directory, `files/ui/snapshot.<ext>`, so a shell can pull
 it without `run-as`. A `to` outside the app's files or cache directories is a
 `400` and writes nothing. With the accessibility service off the method answers
 `state=failed` and `why=accessibility off`; it never enables anything.
+
+`ui_start` opens the live UI stream on `127.0.0.1:7102` by default; `port:i:0`
+asks for an ephemeral one and the reply's `ui_port` is the one bound. It takes
+`events:z:true` (send accessibility events), `formats:s:json` (a comma list of
+`xml`, `json` and `text`) and `history:i:N` (replay at most N of the ring's
+events to a new subscriber). A second `ui_start` returns the running stream
+instead of binding again. `ui_stop` is idempotent and leaves the raw/encoded
+ports and any recording untouched. Both refuse with `state=failed` and
+`why=accessibility off`, and neither enables the service.
 
 ## Caller gate and token
 

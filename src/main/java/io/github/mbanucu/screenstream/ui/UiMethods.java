@@ -5,20 +5,24 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import io.github.mbanucu.control.Args;
 import io.github.mbanucu.control.Reply;
 
 /**
- * The three one-shot UI methods, as plain Java over a {@link Source}.
+ * The one-shot UI methods and the live stream, as plain Java over a
+ * {@link Source}.
  *
  * <p>{@code ui} reads one snapshot, encodes it, writes it atomically and replies
  * with the path; {@code ui_events} serves the bounded event ring; {@code
- * ui_status} is the cheap poll. The Android provider only supplies the
- * directories and the live {@link Source}, which is what lets the tests here run
- * on the build machine with no phone.
+ * ui_status} is the cheap poll; {@code ui_start} and {@code ui_stop} own the
+ * loopback stream. The Android provider only supplies the directories and the
+ * live {@link Source}, which is what lets the tests here run on the build
+ * machine with no phone.
  *
  * <p>The payload is never in the reply: the {@code key=value} grammar is one
  * line per field, so multi-line XML cannot survive it. A path is also what
@@ -37,6 +41,14 @@ public final class UiMethods {
         int eventCount();
 
         List<UiEvent> events(int limit, boolean since, long revision);
+
+        /**
+         * The live ring the stream replays history from; null when this source
+         * has none (a fake used only for the one-shot methods).
+         */
+        default UiEventRing ring() {
+            return null;
+        }
     }
 
     /** A path outside the app's own directories; the caller turns it into 400. */
@@ -71,7 +83,8 @@ public final class UiMethods {
         this.roots = Collections.unmodifiableList(all);
     }
 
-    /** One of {@code ui}, {@code ui_events} or {@code ui_status}, or null. */
+    /** One of {@code ui}, {@code ui_events}, {@code ui_status}, {@code ui_start}
+     * or {@code ui_stop}, or null. */
     public Reply handle(String method, Args extras) {
         switch (method) {
             case "ui":
@@ -80,6 +93,10 @@ public final class UiMethods {
                 return uiEvents(extras);
             case "ui_status":
                 return status();
+            case "ui_start":
+                return start(extras);
+            case "ui_stop":
+                return stop();
             default:
                 return null;
         }
@@ -169,14 +186,106 @@ public final class UiMethods {
     }
 
     private Reply status() {
+        return Reply.of(0, statusBody());
+    }
+
+    /**
+     * Starts the loopback stream, or reports the one already running.
+     *
+     * <p>Idempotent by construction: {@link UiServer#start} returns the running
+     * server rather than binding a second port. A start while the accessibility
+     * service is off is refused and changes nothing; this method never enables it.
+     */
+    private Reply start(Args extras) {
+        if (!source.available()) {
+            return Reply.keyValue(400, "state", "failed", "why", "accessibility off");
+        }
+        int port = extras.intValue("port", UiServer.PORT);
+        if (port < 0 || port > 65535) {
+            return Reply.keyValue(400, "error",
+                    "port must be 0 (ephemeral) or 1..65535, not " + port);
+        }
+        List<UiFormat> formats;
+        try {
+            formats = formats(extras.string("formats"));
+        } catch (IllegalArgumentException refused) {
+            return Reply.keyValue(400, "error", refused.getMessage());
+        }
+        int history = extras.intValue("history", 0);
+        if (history < 0 || history > UiEventRing.CAPACITY) {
+            return Reply.keyValue(400, "error",
+                    "history must be 0.." + UiEventRing.CAPACITY + ", not " + history);
+        }
+        UiEventRing ring = source.ring();
+        if (ring == null) {
+            return Reply.keyValue(400, "state", "failed", "why", "no event ring");
+        }
+        try {
+            UiServer.start(port, extras.booleanValue("events", true), formats, history,
+                    source::current, ring);
+        } catch (IOException failed) {
+            return Reply.keyValue(400, "state", "failed", "why",
+                    "could not listen on 127.0.0.1:" + port + ": "
+                            + Reply.oneLine(failed.getMessage()));
+        }
+        return Reply.of(0, "state=ok\n" + statusBody());
+    }
+
+    /** Stops the stream; safe to call when it is already stopped. */
+    private Reply stop() {
+        if (!source.available()) {
+            return Reply.keyValue(400, "state", "failed", "why", "accessibility off");
+        }
+        UiServer.stop();
+        return Reply.of(0, "state=ok\n" + statusBody());
+    }
+
+    /**
+     * The status body shared by {@code ui_status}, {@code ui_start} and
+     * {@code ui_stop}.
+     *
+     * <p>The first five keys are the ones #35 shipped; {@code ui_port},
+     * {@code ui_clients} and {@code ui_dropped} are additive, so a reader that
+     * predates the socket still works. {@code clients} keeps its old position and
+     * now means the live stream's subscribers, which is what its docs promised.
+     */
+    private String statusBody() {
         boolean on = source.available();
         UiSnapshot current = on ? source.current() : null;
-        return Reply.keyValue(0,
-                "ui", on ? "on" : "off",
-                "revision", current == null ? 0 : current.revision,
-                "snapshot_ns", current == null ? 0 : current.device_ns,
-                "events", source.eventCount(),
-                "clients", 0);
+        int port = UiServer.activePort();
+        int clients = UiServer.activeClients();
+        long dropped = UiServer.activeDropped();
+        StringBuilder out = new StringBuilder();
+        out.append("ui=").append(on ? "on" : "off").append('\n');
+        out.append("revision=").append(current == null ? 0 : current.revision).append('\n');
+        out.append("snapshot_ns=").append(current == null ? 0 : current.device_ns).append('\n');
+        out.append("events=").append(source.eventCount()).append('\n');
+        out.append("clients=").append(clients).append('\n');
+        out.append("ui_port=").append(port < 0 ? "-" : String.valueOf(port)).append('\n');
+        out.append("ui_clients=").append(clients).append('\n');
+        out.append("ui_dropped=").append(dropped).append('\n');
+        out.setLength(out.length() - 1);
+        return out.toString();
+    }
+
+    /** A comma list of snapshot formats; blank means the documented default json. */
+    private static List<UiFormat> formats(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return Collections.singletonList(UiFormat.JSON);
+        }
+        Set<UiFormat> chosen = new LinkedHashSet<>();
+        for (String name : value.split(",", -1)) {
+            UiFormat format = UiFormat.of(name);
+            if (format == null) {
+                throw new IllegalArgumentException("unknown format " + Reply.oneLine(name)
+                        + " in formats; use xml, json or text");
+            }
+            chosen.add(format);
+        }
+        if (chosen.isEmpty()) {
+            throw new IllegalArgumentException("formats must name at least one of xml, json, text");
+        }
+        return new ArrayList<>(chosen);
     }
 
     /**

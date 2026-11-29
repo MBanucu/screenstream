@@ -34,7 +34,8 @@ CONTRACT = ROOT / "docs" / "control-surface.md"
 # are compiled by the Android build, not here.
 PURE_UI = ("UiFormat.java", "UiNode.java", "UiSnapshot.java", "XmlEncoder.java",
            "JsonEncoder.java", "TextEncoder.java", "UiEncoders.java", "UiEvent.java",
-           "UiEventRing.java", "UiFiles.java", "UiMethods.java")
+           "UiEventRing.java", "UiFiles.java", "UiMethods.java", "UiWire.java",
+           "UiServer.java", "UiClient.java")
 PURE_CONTROL = ("Args.java", "Reply.java", "ControlContract.java")
 
 EVENT_KEYS = {
@@ -167,7 +168,7 @@ class UiControlTests(unittest.TestCase):
                           source, re.S)
         self.assertIsNotNone(usage, "no usage() string in ControlProvider")
         contract = CONTRACT.read_text(encoding="utf-8")
-        for method in ("ui", "ui_events", "ui_status"):
+        for method in ("ui", "ui_events", "ui_status", "ui_start", "ui_stop"):
             self.assertIn(method, usage.group(1))
             self.assertIn("| `%s` |" % method, contract)
 

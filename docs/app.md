@@ -128,7 +128,8 @@ grant_route=appop
 
 `status` includes at least `state`, `port`, `protocol`, `encoded_port`, `frames_looked`,
 `frames_changed`, `frames_sent`, `frames_skipped`, `recording`,
-`recorded_frames`, `recording_from_ns`, `grant` and `grant_route`. `record`
+`recorded_frames`, `recording_from_ns`, `grant` and `grant_route`. It also
+carries the UI stream's `ui_port`, `ui_clients` and `ui_dropped`. `record`
 starts an MP4 in the app's `recordings/` directory and replies with its path in
 `recording`; `recording` ends that file, waits for its index and adds
 `recording_file=` with the path it wrote. `stop` ends the capture, finalising a
@@ -179,6 +180,11 @@ adb shell content call --uri $AUTH --method ui_events --extra n:i:32
 
 # A cheap poll: is it on, which revision, how many events, how many clients.
 adb shell content call --uri $AUTH --method ui_status
+
+# The live stream: snapshots and events on 127.0.0.1:7102.
+adb shell content call --uri $AUTH --method ui_start \
+    --extra port:i:7102 --extra events:z:true --extra formats:s:json
+adb shell content call --uri $AUTH --method ui_stop
 ```
 
 `ui` takes `format:s:xml|json|text` (default `xml`), `to:s:<path>` and
@@ -203,7 +209,65 @@ caused, or `null` when the burst was coalesced). It carries no view text or
 password content. `since:l:<revision>` asks for events after the newest one whose
 snapshot is at or before that revision; `n:i:0..512` bounds the answer.
 `ui_status` is the cheap answer before a read: `ui=on|off`, `revision`,
-`snapshot_ns`, `events` and `clients` (0 until the live port ships).
+`snapshot_ns`, `events`, `clients`, and `ui_port`, `ui_clients` and
+`ui_dropped`. `ui_port` is the live stream's bound port, or `-` when it is not
+serving; `ui_clients` is the same number as `clients` (kept for #35 readers), and
+`ui_dropped` counts messages dropped for subscribers that fell behind.
+
+### The live UI stream on 7102
+
+`ui_start` is the UI side of `start`: it binds **127.0.0.1:7102** by default,
+independently of 7100/7101, and a subscriber gets the current snapshot first and
+then every newer revision. It takes:
+
+| extra | default | meaning |
+|---|---|---|
+| `port:i:N` | `7102` | UI port; `0` asks the kernel for a free one |
+| `events:z:B` | `true` | send accessibility events as well as snapshots |
+| `formats:s:L` | `json` | comma list of `xml`, `json`, `text`; one snapshot message per format per revision |
+| `history:i:N` | `0` | replay at most the last N events to a new subscriber |
+
+A second `ui_start` returns the running stream and its `ui_port` instead of
+binding a second port. `ui_stop` is idempotent and does not touch the pixel
+stream, the encoded stream or a recording. Both answer `state=failed` and
+`why=accessibility off` when the service is off, and neither enables it. The
+stream also stops when the accessibility service is destroyed.
+
+From another machine, forward the UI port the same way as the others:
+
+```bash
+adb forward tcp:7202 tcp:7102
+```
+
+The wire is the pixel stream's shape: a fixed **44-byte big-endian header**,
+then the UTF-8 payload, then the next header. A snapshot payload is exactly the
+bytes `ui` writes for that format; an event payload is exactly the JSON line
+`ui_events` returns.
+
+| offset | size | field |
+|---|---|---|
+| 0 | 4 | magic `SSUI` |
+| 4 | 2 | version `1`; a reader refuses another major version |
+| 6 | 2 | flags: bit 0 snapshot, bit 1 event; other bits are ignored |
+| 8 | 8 | `device_ns`: elapsed realtime at the read, or event receipt |
+| 16 | 8 | `event_time_ms`: uptime; `0` when not from an event |
+| 24 | 8 | `revision`: monotonic; `0` for an event that caused no snapshot |
+| 32 | 4 | format: `0` xml, `1` json, `2` text, `3` event-json |
+| 36 | 4 | type: the `AccessibilityEvent` type, `0` for a snapshot |
+| 40 | 4 | payload length in bytes |
+| 44 | ... | payload |
+
+A wrong magic or version is refused before the payload is read; a new field is a
+version 2 header, never a reinterpretation of version 1. The full protocol,
+consent and redaction contract is in #34.
+
+Fan-out is one read and one encode per revision, copied to every subscriber. A
+subscriber that falls behind loses the middle: its snapshot mailbox keeps only
+the newest revision, its event queue is bounded and drops the oldest, and
+`ui_dropped` counts what was lost. A socket that makes no write progress for
+about two seconds is disconnected with its drop count in the log rather than
+buffered in memory. The accessibility worker only enqueues; a subscriber's own
+thread writes its socket.
 
 ### Recording headlessly on a fresh device
 
@@ -280,6 +344,9 @@ encoded_frames=          samples the encoder produced for them
 encoded_bytes=           bytes written to all of them together
 encoder=                 the encoder component in use, e.g. c2.mtk.avc.encoder
                          for the phone's hardware one, or - when none is running
+ui_port=                 the live UI stream's bound port, or - when it is not serving
+ui_clients=              subscribers attached to the live UI stream
+ui_dropped=              messages dropped for UI subscribers that fell behind
 ```
 
 ### The emulator capture gate in CI

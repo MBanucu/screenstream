@@ -128,6 +128,10 @@ public final class UI {
     }
 
     static void publish(UiSnapshot snapshot) {
+        // The live socket gets the same revision and the same bytes the library
+        // listeners do; this only enqueues, so the accessibility worker never
+        // writes a socket.
+        UiServer.publishActive(snapshot);
         for (Listener listener : LISTENERS) {
             try {
                 listener.onSnapshot(snapshot);

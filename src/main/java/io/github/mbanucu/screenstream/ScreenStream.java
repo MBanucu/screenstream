@@ -37,6 +37,8 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import io.github.mbanucu.screenstream.ui.UiServer;
+
 /**
  * The phone's screen, as a raw stream that anything on the phone - or anything
  * holding adb - can attach to.
@@ -430,6 +432,9 @@ public final class ScreenStream extends Service {
         out.append("encoded_frames=0\n");
         out.append("encoded_bytes=0\n");
         out.append("encoder=-\n");
+        out.append("ui_port=-\n");
+        out.append("ui_clients=0\n");
+        out.append("ui_dropped=0\n");
         return out.toString();
     }
 
@@ -1086,6 +1091,13 @@ public final class ScreenStream extends Service {
         out.append("encoder=")
                 .append(running != null ? running.codecName()
                         : live != null ? live.codecName() : "-").append('\n');
+        // The UI stream is independent of this capture: its port, subscribers and
+        // drop count are here so one `status` answers for both, and stopping the
+        // UI server leaves every key above alone.
+        int uiPort = UiServer.activePort();
+        out.append("ui_port=").append(uiPort < 0 ? "-" : String.valueOf(uiPort)).append('\n');
+        out.append("ui_clients=").append(UiServer.activeClients()).append('\n');
+        out.append("ui_dropped=").append(UiServer.activeDropped()).append('\n');
         return out;
     }
 
@@ -1120,6 +1132,10 @@ public final class ScreenStream extends Service {
         live = false;
         self = null;
         taps.clear();
+        // The UI stream shares the process but not this capture's lifecycle: a
+        // pixel stop must not leave a loopback socket carrying snapshots from a
+        // service that is going away. Its own `ui_stop` is the smaller switch.
+        UiServer.stop();
         // Blocking, unlike the UI's stop: a service being torn down has one chance
         // to write the MP4's index, and a file without one cannot be played.
         Recorder ending = detachRecording();
