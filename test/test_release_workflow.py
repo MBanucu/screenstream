@@ -549,6 +549,31 @@ class FinishDispatchTests(unittest.TestCase):
         body = step_body("Upload to PyPI")
         self.assertIn("skip-existing: true", body)
 
+    def test_every_job_that_names_a_repository_can_find_one(self):
+        """`gh` infers the repo from git, so a job with a gh call needs a tree.
+
+        verify and publish-release both failed with
+        ``failed to run git: fatal: not a git repository`` in the v0.4.0 run,
+        one after the other. Check every job, not just the two that broke.
+        """
+        text = workflow()
+        parts = re.split(r"(?m)^  ([a-z][a-z-]*):\n", text)
+        missing = []
+        for index in range(1, len(parts), 2):
+            name, body = parts[index], parts[index + 1]
+            calls = re.findall(r"\bgh (?:release|run|api|workflow)\b[^\n]*", body)
+            if not calls:
+                continue
+            if "actions/checkout" in body:
+                continue
+            bare = [call for call in calls
+                    if "-R " not in call and "--repo" not in call]
+            if bare:
+                missing.append(name)
+        self.assertEqual([], missing,
+                         "these jobs call gh without a checkout or -R: %s"
+                         % ", ".join(missing))
+
     def test_the_runbook_names_the_resume_path(self):
         doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
         self.assertIn("Resume a late failure", doc)

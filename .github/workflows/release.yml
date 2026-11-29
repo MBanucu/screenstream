@@ -1494,6 +1494,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # `gh release view/edit` name a repository through git unless told
+      # otherwise; the tree is the cheap way to give them one, and it keeps
+      # every job in this workflow uniform.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
       - name: Publish the draft
         env:
           GH_TOKEN: ${{ github.token }}
