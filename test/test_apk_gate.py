@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """The release gate: an APK without the control provider never reaches a tag.
 
-``.github/workflows/apk.yml`` builds and signs the APK for a tag, then attaches
-it. Between the two it parses the built manifest with ``aapt2`` and refuses one
-that does not declare the control provider at
+``.github/workflows/release.yml`` builds and signs the APK for a tag, attaches
+it to the draft release, and only publishes the draft after the verify job. One
+workflow owns the whole transaction now (issue #62); the old standalone
+``apk.yml`` no longer exists, so there is no second path that could attach an APK
+to a release whose libraries failed.
+
+Between the build and the attach the job parses the built manifest with
+``aapt2`` and refuses one that does not declare the control provider at
 ``io.github.mbanucu.screenstream.control``, because the v0.2.1 asset predated
 the control surface and could not answer ``content call --method status``.
 
@@ -18,13 +23,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github" / "workflows" / "apk.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+OLD_WORKFLOW = ROOT / ".github" / "workflows" / "apk.yml"
 RELEASE_DOC = ROOT / "docs" / "release.md"
 
 AUTHORITY = "io.github.mbanucu.screenstream.control"
 PROVIDER = "io.github.mbanucu.screenstream.ControlProvider"
 GATE_STEP = "The APK declares the control provider"
-UPLOAD_STEP = "Attach to the release"
+UPLOAD_STEP = "Attach to the draft release"
 
 
 def workflow():
@@ -115,6 +121,44 @@ class ApkIdentityTests(unittest.TestCase):
         self.assertIn("release/keystore.sha256", doc)
         self.assertIn("old key can no longer update installs", doc)
         self.assertIn("uninstall", doc)
+
+
+class OneReleaseTransactionTests(unittest.TestCase):
+    """One workflow owns the draft, every asset and the publication (issue #62)."""
+
+    def test_there_is_no_second_apk_workflow(self):
+        self.assertFalse(OLD_WORKFLOW.exists(),
+                         "the APK must be a job in release.yml, not a second workflow")
+
+    def test_a_tag_push_is_the_automatic_entry_point(self):
+        text = workflow()
+        self.assertIn("on:\n  push:\n    tags: ['v*']", text)
+        self.assertNotIn("  release:\n    types:", text)
+        self.assertNotIn("github.event.release", text)
+
+    def test_the_draft_comes_before_the_assets_and_publication_after_verify(self):
+        text = workflow()
+        draft = text.index('gh release create "$tag" --draft')
+        attach = text.index(UPLOAD_STEP)
+        verify = text.index("  verify:\n")
+        publish = text.index('gh release edit "$tag" --draft=false')
+        self.assertLess(draft, attach)
+        self.assertLess(attach, verify)
+        self.assertLess(verify, publish)
+
+    def test_each_stage_waits_for_the_previous_one(self):
+        text = workflow()
+        self.assertIn("needs: [prepare, maven-central]\n", text)
+        self.assertIn("needs: [prepare, maven-central, pypi]\n", text)
+        self.assertIn("needs: [prepare, apk]\n", text)
+        self.assertIn("needs: [prepare, verify]\n", text)
+
+    def test_a_manual_dispatch_keeps_the_gates(self):
+        text = workflow()
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("description: 'Existing tag to backfill", text)
+        # A dispatch still goes through prepare, the APK gates and verify.
+        self.assertIn("inputs.target == 'apk'", text)
 
 
 if __name__ == "__main__":

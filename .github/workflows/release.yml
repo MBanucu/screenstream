@@ -1,35 +1,42 @@
 name: release
 
-# Publishes a GitHub release to Maven Central. The publishing path is publish.sh,
-# the same script that published 0.1.0 from a phone: it builds, signs, writes the
-# checksums, assembles the bundle the portal accepts, uploads it and then releases
-# the deployment. This workflow imports the key and hands it the secrets, so CI and
-# the phone cannot drift into two different release procedures.
+# One release transaction, owned by one workflow.
+#
+# A push of a `v*` tag creates the GitHub release as a draft, publishes both
+# Maven artifacts and the client, builds and attaches the signed APK, verifies
+# what is attached, and only then publishes the draft. Every stage is a job with
+# a `needs:`, so a failure leaves the draft unpublished and names the stage that
+# stopped. A `workflow_dispatch` is the backfill path: it takes an existing tag
+# and the same gates, never a shortcut around them.
+#
+# Cross-stage policy:
+#   Maven -> PyPI: PyPI waits for Maven because a PyPI filename can never be
+#     replaced; if the AAR release fails, uploading the client burns a version
+#     with nothing to install it against.
+#   PyPI -> APK: the APK waits for both registries, so a release page is never
+#     the only place a failed release is visible.
+#   APK -> verify -> publish: the release stays a draft until every asset is
+#     attached and checked.
 #
 # Secrets (repository settings -> Environments):
 #   maven environment: SIGNING_KEY, SIGNING_PASSWORD (optional), and
 #                      MAVEN_CENTRAL_USERNAME / MAVEN_CENTRAL_PASSWORD
 #   pypi environment:  no secret; PyPI trusted publishing
-# Keeping the signing and portal secrets on the `maven` environment means a run
-# on a feature branch cannot read them even if it dispatches this workflow.
-#   SIGNING_KEY            the armored private key, as gpg --export-secret-keys prints it
-#   SIGNING_PASSWORD       that key's passphrase; optional, and absent for an
-#                          unprotected key such as screenstream's
-#   MAVEN_CENTRAL_USERNAME portal user token username
-#   MAVEN_CENTRAL_PASSWORD portal user token password
+# The Maven secrets live on the `maven` environment, so only a job that runs the
+# release workflow on the release ref can read them.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Version to publish, for example 0.2.0'
+      tag:
+        description: 'Existing tag to backfill, for example v0.3.0'
         required: true
         type: string
-      # A release event always publishes both. `target` lets a manual run
-      # publish only the client, for example to backfill a PyPI project.
+      # A dispatch is a backfill: it runs the same gates but never creates a
+      # release event of its own.
       target:
-        description: 'Which artifacts to publish'
+        description: 'Which stages to run'
         required: true
         default: all
         type: choice
@@ -37,21 +44,98 @@ on:
           - all
           - maven
           - pypi
+          - apk
 
 permissions:
   contents: read
 
-# One release at a time. A dispatch and a `published` event for the same tag must
-# not both call `publish.sh --upload`, and a re-run must not cancel the run that
-# is already halfway through: cancel-in-progress is false on purpose.
+env:
+  # `github.ref_name` is the tag on a push; a dispatch names it explicitly.
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+# A release is a transaction: two runs for the same version must queue, and a
+# newer run must never cancel one that is halfway through.
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  # Resolve the tag, refuse a version that disagrees with the sources, and open
+  # the draft before anything is uploaded. A failure here leaves no release.
+  prepare:
+    name: prepare the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # The draft is written here; nothing else in this job needs a token.
+      contents: write
+    outputs:
+      tag: ${{ steps.identity.outputs.tag }}
+      version: ${{ steps.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || format('refs/tags/{0}', inputs.tag) }}
+          # The provenance checks walk history; a shallow checkout cannot.
+          fetch-depth: 0
+
+      - name: Resolve the tag
+        id: identity
+        run: |
+          set -euo pipefail
+          tag="${TAG}"
+          case "$tag" in
+            v[0-9]*) ;;
+            *) echo "::error::$tag is not a version tag such as v0.4.0"; exit 1 ;;
+          esac
+          version="${tag#v}"
+          case "$version" in
+            *[!0-9.]*|*..*|.*|*.) echo "::error::$tag is not major.minor.patch"; exit 1 ;;
+          esac
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "releasing $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The artifact is built from the tag being released, not from main. A tag
+      # that disagrees with the sources publishes an AAR whose version is not the
+      # one it was built from, and Central never replaces a version.
+      - name: The tag, the catalog and the client agree
+        run: |
+          set -euo pipefail
+          version="${{ steps.identity.outputs.version }}"
+          catalog=$(python3 tools/versions.py projectVersion)
+          declared=$(python3 -c "import tomllib; print(tomllib.load(open('client/pyproject.toml', 'rb'))['project']['version'])")
+          if [ "$version" != "$catalog" ] || [ "$version" != "$declared" ]; then
+            echo "::error::tag $version, libs.versions.toml $catalog, client $declared"
+            echo "The AAR, the APK and the client are one version: bump all three with the tag."
+            exit 1
+          fi
+          echo "publishing $version" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Draft first: the release page exists while the assets are still being
+      # made, and nothing user-visible appears until the last job publishes it.
+      - name: Create the release as a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.identity.outputs.tag }}"
+          version="${{ steps.identity.outputs.version }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+            echo "$tag already has a release (draft=$draft); reusing it"
+          else
+            gh release create "$tag" --draft \
+              --title "screenstream $version" \
+              --notes "Release $version. This draft is published only after every asset is attached and verified."
+            echo "created draft release $tag"
+          fi
+          echo "release=$tag" >>"$GITHUB_STEP_SUMMARY"
+
   maven-central:
     name: publish to Maven Central
-    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
+    needs: prepare
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'maven' }}
     runs-on: ubuntu-24.04
     # The portal wait is bounded at 900 s inside publish.sh; the build and the
     # signing are not, so the job gets a ceiling of its own.
@@ -60,28 +144,9 @@ jobs:
     # job that runs the release workflow on the release ref can read them.
     environment: maven
     steps:
-      # The artifact is built from the tag being released, not from main.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
-
-      # A tag that disagrees with the sources publishes an AAR whose version is
-      # not the one it was built from, and Central never replaces a version. The
-      # client job checks the same thing, but by then Maven would be permanent.
-      - name: The tag, the catalog and the client agree
-        env:
-          VERSION: ${{ github.event.release.tag_name || inputs.version }}
-        run: |
-          set -euo pipefail
-          version=${VERSION#v}
-          catalog=$(python3 tools/versions.py projectVersion)
-          declared=$(sed -n 's/^version = "\(.*\)"/\1/p' client/pyproject.toml | head -n 1)
-          if [ "$version" != "$catalog" ] || [ "$version" != "$declared" ]; then
-            echo "::error::tag $version, libs.versions.toml $catalog, client $declared"
-            echo "The AAR, the APK and the client are one version: bump all three with the tag."
-            exit 1
-          fi
-          echo "publishing $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - uses: actions/setup-java@v4
         with:
@@ -124,7 +189,8 @@ jobs:
           set -euo pipefail
           # gpg needs a keyring of its own here; the runner has none.
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
-          mkdir -p -m 700 "$GNUPGHOME"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
           printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
           fpr=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
           [ -n "$fpr" ] || { echo "::error::the imported key has no secret material"; exit 1; }
@@ -154,7 +220,7 @@ jobs:
 
       - name: Publish
         env:
-          VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           # The Gradle layout is the only one with the `.module` a Gradle
           # consumer reads; the build.sh layout has five files and no module
           # metadata. 0.3.0 went out without it (issue #72).
@@ -209,17 +275,14 @@ jobs:
   #   - PyPI: a trusted publisher for project `screenstream-client`, owner
   #     MBanucu, repository screenstream, workflow release.yml, environment pypi.
   #   - GitHub: an environment named `pypi` (optionally with required reviewers).
-  # Until they exist this job fails at the upload; see README, "Publishing: PyPI,
-  # for the client".
   #
-  # It waits for the Maven job because a PyPI filename can never be replaced: if
-  # the AAR release fails, uploading the client burns that version with nothing to
-  # install it against. A `skipped` dependency is allowed, so a `target: pypi`
-  # dispatch still uploads the client on its own.
+  # It waits for the Maven job because a PyPI filename can never be replaced. A
+  # `skipped` dependency is allowed, so a `target: pypi` dispatch still uploads
+  # the client on its own.
   pypi:
     name: publish the client to PyPI
-    needs: maven-central
-    if: ${{ !cancelled() && needs.maven-central.result != 'failure' && (github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'pypi') }}
+    needs: [prepare, maven-central]
+    if: ${{ !cancelled() && needs.maven-central.result != 'failure' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'pypi') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: pypi
@@ -229,17 +292,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       # A tag and a pyproject version that disagree would publish one release
-      # number to PyPI and another to Maven Central.
+      # number to PyPI and another to Maven Central. prepare already checked it;
+      # this job also runs on its own when a dispatch targets PyPI.
       - name: The tag and the client version agree
         env:
-          VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           version=${VERSION#v}
@@ -261,3 +325,294 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+
+  # The signed APK is an asset of the same draft. It waits for both registries,
+  # so a release page never shows an app for a release whose libraries failed.
+  apk:
+    name: sign and attach the APK
+    needs: [prepare, maven-central, pypi]
+    if: ${{ !cancelled() && needs.maven-central.result != 'failure' && needs.pypi.result != 'failure' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'apk') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      # The asset is uploaded to the draft release here.
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          manager=$(command -v sdkmanager || echo "$sdk/cmdline-tools/latest/bin/sdkmanager")
+          api=$(python3 tools/versions.py compileSdk)
+          build_tools=$(python3 tools/versions.py buildTools)
+          yes | "$manager" --licenses >/dev/null 2>&1 || true
+          "$manager" "platforms;android-$api" "build-tools;$build_tools" >/dev/null
+          echo "ANDROID_HOME=$sdk" >>"$GITHUB_ENV"
+          # build.sh looks for aapt2, zipalign and apksigner on PATH.
+          echo "PATH=$sdk/build-tools/$build_tools:$PATH" >>"$GITHUB_ENV"
+
+      - name: The signing secrets are present
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          missing=()
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::missing release secrets: ${missing[*]}"
+            echo "An APK signed with a different key than the installed app cannot"
+            echo "update it, so this job will not fall back to the debug key. See"
+            echo "README, 'Releasing the app'."
+            exit 1
+          fi
+
+      - name: The release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          [ -s "$RUNNER_TEMP/release.jks" ] || { echo "::error::the keystore decoded to nothing"; exit 1; }
+
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          # Tags are written v0.2.1 as often as 0.2.1; the artifact version is not.
+          version="${TAG#v}"
+          # 0.2.1 -> 201, so a package manager can order two releases. A patch
+          # number past 99 would collide, and is refused rather than guessed at.
+          IFS=. read -r major minor patch <<<"$version"
+          if ! [[ "${major:-}" =~ ^[0-9]+$ && "${minor:-}" =~ ^[0-9]+$ && "${patch:-}" =~ ^[0-9]+$ ]] \
+              || [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ]; then
+            echo "::error::$TAG is not major.minor.patch with minor and patch under 100"
+            exit 1
+          fi
+          version_code=$((major * 10000 + minor * 100 + patch))
+          echo "version $version, code $version_code" | tee -a "$GITHUB_STEP_SUMMARY"
+          VERSION="$version" VERSION_CODE="$version_code" bash build.sh apk
+          apksigner verify --print-certs out/screenstream-app.apk | sed -n '1,3p' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          # A downloaded file says which release it is, like the tag does.
+          cp out/screenstream-app.apk "out/screenstream-$version.apk"
+          # Written from inside out/ so the checksum names the file alone, and
+          # `sha256sum -c screenstream-<version>.apk.sha256` works in a downloads
+          # directory where both files sit side by side.
+          ( cd out && sha256sum "screenstream-$version.apk" \
+              > "screenstream-$version.apk.sha256" )
+
+      # --clobber makes a re-run replace the asset, so the thing that is attached
+      # has to be the same identity every time: the pinned certificate, the tag's
+      # versionName and the formula's versionCode, ordered after the last release.
+      - name: The signer and the version are the released ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=out/screenstream-app.apk
+          version="${TAG#v}"
+
+          # The certificate is checked in, not a secret: a repository variable or
+          # a secret can change silently, and the one thing a rotated key must not
+          # do is quietly replace the release key.
+          expected_signer=$(tr -d '[:space:]' < release/keystore.sha256)
+          signer=$(apksigner verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr 'A-F' 'a-f')
+          if [ -z "$signer" ]; then
+            echo "::error::apksigner printed no SHA-256 signer certificate for $apk"
+            exit 1
+          fi
+          if [ "$signer" != "$expected_signer" ]; then
+            echo "::error::the APK signer is $signer, expected $expected_signer from release/keystore.sha256"
+            echo "An APK signed with another key cannot update the installed app."
+            echo "The rotation procedure is in docs/release.md; do not change the pin silently."
+            exit 1
+          fi
+
+          # aapt2 reads the built manifest, not the source tree: a build that
+          # ignored VERSION or VERSION_CODE is exactly what this catches.
+          badging=$(aapt2 dump badging "$apk")
+          name=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          code=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          [ -n "$name" ] && [ -n "$code" ] || {
+            echo "::error::aapt2 badging has no versionName/versionCode for $apk"
+            exit 1
+          }
+          IFS=. read -r major minor patch <<<"$version"
+          expected_code=$((major * 10000 + minor * 100 + patch))
+          if [ "$name" != "$version" ]; then
+            echo "::error::$apk declares versionName '$name', the tag is $version"
+            exit 1
+          fi
+          if [ "$code" != "$expected_code" ]; then
+            echo "::error::$apk declares versionCode $code, $version is $expected_code"
+            exit 1
+          fi
+
+          # The latest published release (never this tag) sets the floor a package
+          # manager needs to see an update. A lower code would install as a
+          # downgrade, or not at all.
+          latest_code=0
+          latest_tag=""
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            [ "$tag" = "$TAG" ] && continue
+            candidate=${tag#v}
+            IFS=. read -r a b c <<<"$candidate"
+            if [[ "${a:-}" =~ ^[0-9]+$ && "${b:-}" =~ ^[0-9]+$ && "${c:-}" =~ ^[0-9]+$ ]]; then
+              n=$((a * 10000 + b * 100 + c))
+              if [ "$n" -gt "$latest_code" ]; then
+                latest_code=$n
+                latest_tag=$tag
+              fi
+            fi
+          done < <(gh release list --exclude-drafts --limit 100 \
+            --json tagName --jq '.[].tagName')
+          if [ "$code" -le "$latest_code" ]; then
+            echo "::error::$TAG's code $code is not greater than $latest_tag's $latest_code"
+            echo "A package manager will not order this as an update."
+            exit 1
+          fi
+
+          {
+            echo "### APK identity for $TAG"
+            echo "- signer SHA-256 \`$signer\` (pinned in \`release/keystore.sha256\`)"
+            echo "- versionName \`$name\`, versionCode \`$code\`"
+            echo "- previous release ${latest_tag:-none} code \`$latest_code\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: The APK declares the control provider
+        run: |
+          set -euo pipefail
+          apk=out/screenstream-app.apk
+          authority=io.github.mbanucu.screenstream.control
+          provider=io.github.mbanucu.screenstream.ControlProvider
+          # A tag can predate the control surface (v0.2.1 did): the manifest is
+          # what the installed app answers content call from, so parse the built
+          # one rather than trusting the source tree the tag was cut from.
+          dump=$(aapt2 dump xmltree "$apk" --file AndroidManifest.xml) || {
+            echo "::error::aapt2 could not read $apk's AndroidManifest.xml"
+            exit 1
+          }
+          # The provider element and the attributes under it, up to the next
+          # element, so the authority and class must be on the same provider.
+          block=$(printf '%s\n' "$dump" | awk '
+            /^ *E: / { inside = ($0 ~ /^ *E: provider /) }
+            inside')
+          if ! printf '%s\n' "$block" | grep -qF "android:authorities" \
+              || ! printf '%s\n' "$block" | grep -qF "=\"$authority\"" \
+              || ! printf '%s\n' "$block" | grep -qF "=\"$provider\""; then
+            echo "::error::$apk does not declare the control provider $provider at $authority"
+            echo "It cannot answer content call --method status; refusing to attach it."
+            exit 1
+          fi
+          # The manifest naming a class is not the dex carrying it. The
+          # descriptor is a string in the dex, so this is the same check dexdump
+          # would make, without needing dexdump on PATH.
+          if ! unzip -p "$apk" classes.dex \
+              | grep -aF "L${provider//.//};" >/dev/null; then
+            echo "::error::$apk declares $provider but classes.dex has no L${provider//.//};"
+            exit 1
+          fi
+          {
+            echo "### control provider in $apk"
+            echo '```'
+            printf '%s\n' "$block"
+            echo '```'
+            echo "class descriptor \`L${provider//.//};\` is in classes.dex"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The release is still a draft, so uploading here is not a publication.
+      - name: Attach to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # --clobber so re-running a failed job replaces its own artifact rather
+          # than failing on the file it attached before.
+          version="${TAG#v}"
+          gh release upload "$TAG" "out/screenstream-$version.apk" \
+            "out/screenstream-$version.apk.sha256" --clobber
+          {
+            echo "### screenstream app $TAG"
+            echo '```'
+            cat "out/screenstream-$version.apk.sha256"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  # A green upload only proves the upload was accepted. This stage reads the
+  # draft back before anything is published; it grows with the fetch-back issue.
+  verify:
+    name: verify the draft
+    needs: [prepare, apk]
+    if: ${{ !cancelled() && needs.apk.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Draft releases are only returned to a token with write access, so this
+      # read-back job needs it even though it uploads nothing.
+      contents: write
+    steps:
+      - name: The draft has the expected assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          version="${{ needs.prepare.outputs.version }}"
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          printf '%s\n' "$assets"
+          for asset in "screenstream-$version.apk" "screenstream-$version.apk.sha256"; do
+            if ! printf '%s\n' "$assets" | grep -qxF "$asset"; then
+              echo "::error::$tag is missing $asset; the draft stays unpublished"
+              exit 1
+            fi
+          done
+          echo "### draft $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$assets" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Publication is the last job, and only after verify read every asset back. A
+  # dispatch that targeted one registry is a backfill, not a new publication.
+  publish-release:
+    name: publish the release
+    needs: [prepare, verify]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (github.event_name == 'push' || inputs.target == 'all') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+          if [ "$draft" = "true" ]; then
+            gh release edit "$tag" --draft=false --latest
+            echo "$tag is published" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$tag was already published; nothing to change" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

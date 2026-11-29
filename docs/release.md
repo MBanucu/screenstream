@@ -55,9 +55,11 @@ and then fails if either artifact exposes a different API between the two builds
 (compared with `javap`, not by trusting that they compile). It has an opt-in
 self-hosted Termux job (repository variable `TERMUX_RUNNER=true`) and
 `tools/termux-build.sh` for the phone itself. `.github/workflows/release.yml`
-publishes a release. Its runs are serialized (`concurrency: release`,
+owns a release transaction: a push of a `v*` tag creates the GitHub release as a
+draft, publishes both registries, attaches the APK, verifies the draft and only
+then publishes it. Its runs are serialized (`concurrency: release`,
 `cancel-in-progress: false`) and every job has a `timeout-minutes`, so a dispatch
-cannot race a `published` event into two uploads and a hung build cannot occupy a
+cannot race a tag push into two uploads and a hung build cannot occupy a
 runner for the six-hour default. Its Maven job runs `publish.sh` itself, once for
 `android-control-surface` and then for `screenstream` (the dependency has to
 exist first), rather than a second publishing path, with `GRADLE_PUBLISH=1` so
@@ -87,17 +89,58 @@ the template; [termux-build.md](termux-build.md) has the full setup, the measure
 configuration/build-cache times and the upstream warnings that are deliberately
 not ours.
 
+## One release transaction
+
+There is one owner: `.github/workflows/release.yml`. It starts on a `v*` tag
+push (or on `workflow_dispatch` for a backfill), and every stage is a job with a
+`needs:`. The GitHub release is created **as a draft in the first job**, assets
+are attached while it is a draft, and the last job flips it to published:
+
+| job | what it does | what it leaves behind |
+|---|---|---|
+| `prepare` | checks the tag against the catalog and the client, opens the draft | a draft release, still unpublished |
+| `maven-central` | `publish.sh` for the control surface, waits for `PUBLISHED`, then screenstream | two permanent Central deployments |
+| `pypi` | builds and uploads the client with trusted publishing | a wheel and sdist on PyPI |
+| `apk` | builds, signs and identity-checks the APK, attaches it and its `sha256` to the draft | a draft asset |
+| `verify` | reads the draft back before anything becomes visible | a go/no-go for publication |
+| `publish-release` | `gh release edit --draft=false` | the public release |
+
+The ordering is deliberate, and it is the cross-stage policy:
+
+- **Maven before PyPI.** A PyPI filename can never be replaced. If the AAR
+  release fails, uploading the client would burn a version with nothing to
+  install it against.
+- **Both registries before the APK.** A release page never shows an installable
+  app for a library release that did not happen. A Maven failure leaves the
+  draft unpublished and no APK attached.
+- **Verify before publication.** A failed stage leaves the draft unpublished
+  and names the stage that stopped. Nothing user-visible exists until the last
+  job succeeds.
+- **One dispatch is a backfill, not a shortcut.** `target: maven`, `pypi` or
+  `apk` runs that stage and its prerequisites for an existing tag, through the
+  same prepare, gates and verify; it never creates a second release event and
+  never publishes the draft. A dispatch from a feature branch (see the tag
+  provenance rule below) is refused.
+
+Re-running is safe inside that one run: Central answers `already-published`
+instead of failing, and the APK upload uses `--clobber` for the file it attached
+before. PyPI is the exception — its filenames are permanent — so a retry there
+is a different version, which the half-release runbook covers.
+
 ## Releasing the app: the APK on GitHub
 
 The app is not a Maven artifact, so its download is a GitHub release asset: the
-workflow `.github/workflows/apk.yml` builds the APK for the tag being released,
-signs it, and attaches it with a `sha256` beside it.
+`apk` job in `.github/workflows/release.yml` builds the APK for the tag being
+released, signs it, checks its identity, and attaches it with a `sha256` beside
+it to the draft. There is no separate `apk.yml` any more: a second workflow
+starting on the release event could attach an APK to a release whose libraries
+never published, which is exactly what v0.2.1 did.
 
 ```bash
-git tag -a v0.2.1 -m "screenstream 0.2.1"
-git push origin v0.2.1
-gh release create v0.2.1 --title "screenstream 0.2.1" --notes "..."   # the job follows
-# or, for a release that already exists: gh workflow run apk -f tag=v0.2.1
+git tag -a v0.3.0 -m "screenstream 0.3.0"
+git push origin v0.3.0        # creates the draft and runs every stage
+# backfill one stage for an existing tag, still through the gates:
+gh workflow run release.yml -f tag=v0.3.0 -f target=apk
 ```
 
 **The signing key is the part that matters.** Android refuses to install an APK
@@ -177,24 +220,35 @@ both archives:
 1. **Bump the version** in `gradle/libs.versions.toml` (`projectVersion`) and in
    `client/pyproject.toml`. They must agree; `test/test_client.py` fails if they
    do not, and `release.yml` refuses a tag that matches neither.
-2. **Tag the same number**: `git tag -a v<version>` and push the tag. The
-   release workflow strips the leading `v`, so `v0.2.0` and `0.2.0` are the same
-   version.
-3. **The Maven job runs first**: `publish.sh` for `android-control-surface`, waits
+2. **Tag the same number and push it**: `git tag -a v<version> -m "screenstream
+   <version>"` and `git push origin v<version>`. That push is the one entry
+   point. The workflow strips the leading `v`, so `v0.2.0` and `0.2.0` are the
+   same version.
+3. **The draft opens first**: prepare checks the tag against `libs.versions.toml`
+   and `client/pyproject.toml` and creates the GitHub release as a draft. A tag
+   that matches neither fails before any upload, and leaves no published
+   release.
+4. **The Maven job runs first**: `publish.sh` for `android-control-surface`, waits
    for `PUBLISHED`, then the same for `screenstream`, with `GRADLE_PUBLISH=1` so
    the bundle carries the Gradle `.module` beside the POM (six files per
    artifact). It needs the three required Maven secrets; without them the run
    stops at the check instead of uploading.
-4. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
+5. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.
-5. **The APK job follows the tag**: `apk.yml` signs with the release keystore and
-   attaches `screenstream-<version>.apk` plus its `sha256`. It parses the built
-   APK's manifest with `aapt2` before uploading: a tag whose APK has no control
-   provider must fail.
-6. **Re-running is safe**: an already-published Maven version prints
-   `deployment: already-published` and uploads nothing, so retrying the PyPI half
-   does not spend a version number.
+6. **Then the APK**: the `apk` job signs with the release keystore and attaches
+   `screenstream-<version>.apk` plus its `sha256` to the draft. It compares the
+   signer with `release/keystore.sha256`, parses the built APK's badging with
+   `aapt2` and fails on a wrong `versionName`/`versionCode`, and refuses an APK
+   without the control provider: a tag whose APK has no control provider must
+   fail.
+7. **Verify, then publish**: `verify` reads the draft's assets back. Only when it
+   succeeds does `publish-release` flip the draft to published. A failure at any
+   stage names the stage and leaves the draft unpublished.
+8. **Re-running is safe**: an already-published Maven version prints
+   `deployment: already-published` and uploads nothing, and the APK attach uses
+   `--clobber`, so retrying a half of the release does not fail on what already
+   succeeded.
 
 Before the first release, the outside-the-repository setup is: the verified
 `io.github.mbanucu` namespace, the signing key on a keyserver, the portal user
