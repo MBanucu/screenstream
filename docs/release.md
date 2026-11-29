@@ -92,10 +92,10 @@ not ours.
 ## One release transaction
 
 There is one owner: `.github/workflows/release.yml`. It starts on a `v*` tag
-push (or on `workflow_dispatch` for a backfill, or `target=verify` for a
-no-upload dry run), and every stage is a job with a `needs:`. The GitHub release
-is created **as a draft in the first job**, assets are attached while it is a
-draft, and the last job flips it to published:
+push (or on `workflow_dispatch` for a backfill or a resume, or `target=verify`
+for a no-upload dry run), and every stage is a job with a `needs:`. The GitHub
+release is created **as a draft in the first job**, assets are attached while it
+is a draft, and the last job flips it to published:
 
 | job | what it does | what it leaves behind |
 |---|---|---|
@@ -108,6 +108,11 @@ draft, and the last job flips it to published:
 | `assets` | collects both AARs with sources/javadoc, the client wheel and sdist, writes one checksum file and an SBOM, and attests build provenance | the complete release page |
 | `verify` | reads everything back: Maven metadata/artifacts and the POM dependency, the PyPI client in a clean venv, and every attached asset against the combined checksum | a go/no-go for publication |
 | `publish-release` | `gh release edit --draft=false` | the public release |
+
+`target=finish` is the resume path for a release that is already fully
+published to both registries and attached, but not yet public: it runs
+`prepare`, `verify` and `publish-release` against the existing draft and
+uploads nothing. The tag is the only input it needs.
 
 The ordering is deliberate, and it is the cross-stage policy:
 
@@ -218,12 +223,12 @@ before retrying; the table says what already exists.
 |---|---|---|
 | `prepare` | nothing, or a draft with no assets | fix the tag/version/prerelease problem, then re-run. Nothing was uploaded. |
 | `maven-central` | possibly `android-control-surface` only, or neither | fix the cause and run `gh workflow run release.yml -f tag=<tag> -f target=maven`. `publish.sh` prints `already-published` for the artifact that made it, so only the missing one is uploaded. Central is permanent: never change what an existing coordinate means. |
-| `pypi` | both Maven artifacts PUBLISHED, maybe one PyPI file | Maven is done; re-dispatch `target=pypi`. If a file for that version already exists, PyPI rejects the retry: that version is spent. Do not delete or overwrite; raise the version for the fix. |
+| `pypi` | both Maven artifacts PUBLISHED, maybe one PyPI file | Maven is done; re-dispatch `target=pypi`. Files already uploaded are skipped, so a partial upload completes instead of failing on the duplicate. A file that exists with different content still cannot be replaced: raise the version for the fix. |
 | `apk` | both registries published, draft has no APK | fix the APK job and re-dispatch `target=apk`; the upload uses `--clobber`, so a partial attach is replaced. The draft stays unpublished. |
 | `emulator` | the draft APK exists but is unproven | fix the cause, re-dispatch `target=apk` (or `target=all` for a full re-check). Do not publish around it: this is the install/update/capture proof. |
-| `assets` | registries published, draft missing some files | re-dispatch `target=all`; every attach is `--clobber`. The registries answer `already-published`, so only assets are remade. |
-| `verify` | everything is attached, nothing is public | re-dispatch `target=all` after fixing the mismatch. Do not flip the draft by hand; the point of `verify` is that publication only follows a green fetch-back. |
-| `publish-release` | the draft is complete and verified | run `gh release edit <tag> --draft=false` after checking the run; no upload is repeated. |
+| `assets` | registries published, draft missing some files | re-dispatch `target=all`; every attach is `--clobber`, Maven answers `already-published` and PyPI skips the files it already has, so only assets are remade. |
+| `verify` | everything is attached, nothing is public | fix the mismatch and re-dispatch `target=finish`: it re-verifies the existing draft and publishes it, without repeating the registries, the APK or the emulator gate. Do not flip the draft by hand; the point of `verify` is that publication only follows a green fetch-back. |
+| `publish-release` | the draft is complete and verified | re-dispatch `target=finish`, or run `gh release edit <tag> --draft=false` after checking the run. No upload is repeated. |
 
 ### Resume a Maven-only failure
 
@@ -248,6 +253,22 @@ the same one:
 ```bash
 gh workflow run release.yml -f tag=v0.4.0 -f target=pypi
 ```
+
+### Resume a late failure
+
+Once both registries, the APK and the emulator gate have succeeded, the only
+things left are the draft's files and the publication. Re-run just those
+against the existing draft:
+
+```bash
+gh workflow run release.yml -f tag=v0.4.0 -f target=finish
+```
+
+`finish` re-runs `prepare` (which reuses the draft and re-checks that the tag is
+annotated, on `main` and green), `verify` (Maven coordinates, the POM's
+dependency version, the PyPI client in a clean venv, every attached asset's
+checksum, the APK's signer and provider) and `publish-release`. It uploads
+nothing to either registry and does not rebuild the APK.
 
 ### Remove a draft and abandon a version
 
