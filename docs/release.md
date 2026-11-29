@@ -60,10 +60,10 @@ draft, publishes both registries, builds and attaches the APK beside them,
 verifies the draft and only then publishes it. Its runs are serialized
 (`concurrency: release`, `cancel-in-progress: false`) and every job has a `timeout-minutes`, so a dispatch
 cannot race a tag push into two uploads and a hung build cannot occupy a
-runner for the six-hour default. Its Maven job runs `publish.sh` itself, once for
-`android-control-surface` and then for `screenstream` (the dependency has to
-exist first), rather than a second publishing path, with `GRADLE_PUBLISH=1` so
-both bundles carry the Gradle `.module`, given the secrets
+runner for the six-hour default. Its Maven job runs `publish.sh` itself for
+`android-control-surface` and `screenstream`, uploads both, and then waits for
+both deployments in one loop, rather than a second publishing path, with
+`GRADLE_PUBLISH=1` so both bundles carry the Gradle `.module`, given the secrets
 `SIGNING_KEY`, `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD`
 (`SIGNING_PASSWORD` is optional and absent for the unprotected release key).
 Those secrets live on the `maven` GitHub environment, so a run outside the
@@ -101,7 +101,7 @@ is a draft, and the last job flips it to published:
 |---|---|---|
 | `prepare` | checks the tag against the catalog and the client, opens the draft | a draft release, still unpublished |
 | `verify-only` | `target=verify` dispatch: builds both libraries, the APK, client wheel/sdist, runs the signer/provider/client/emulator gates | nothing outside the runner |
-| `maven-central` | `publish.sh` for the control surface, waits for `PUBLISHED`, then screenstream | two permanent Central deployments |
+| `maven-central` | `publish.sh` uploads both artifacts, then one wait watches both deployments | two permanent Central deployments |
 | `pypi` | builds and uploads the client with trusted publishing | a wheel and sdist on PyPI |
 | `apk` | builds, signs and identity-checks the APK, attaches it and its `sha256` to the draft | a draft asset |
 | `emulator` | downloads that asset, installs it fresh and over the previous release, then runs the capture/frame/MP4 gate on the API 35 AVD | an install, update and playback proof |
@@ -255,23 +255,47 @@ before retrying; the table says what already exists.
 
 ### Resume a Maven-only failure
 
-`publish.sh` waits for `PUBLISHED` per artifact and prints `already-published`
-for one that is already there, so the safe retry is the same dispatch:
+`publish.sh` uploads both artifacts first and then waits for both in one loop,
+printing `already-published` for one that is already there, so the safe retry is
+the same dispatch:
 
 ```bash
 gh workflow run release.yml -f tag=v0.4.0 -f target=maven
 ```
 
-`--wait` gives each deployment 1800 s and polls every 5 s. Most of that budget
+`--wait` gives the combined wait 1800 s and polls every 5 s. Most of that budget
 is Central's own `VALIDATED → PUBLISHED` sync, which is the slowest part of the
 portal and took 566.1 s for screenstream on 0.4.0; the budget is at least twice
 the worst wait observed. A timeout therefore does not mean the release failed:
-the message says the deployment may still be publishing and names
-`bash publish.sh --status <id>`, which is the answer before any retry.
+the message names every deployment that is still not `PUBLISHED` and its state,
+says they may still be publishing, and names `bash publish.sh --status <id>`,
+which is the answer before any retry.
 
 If the control surface published and screenstream did not, this publishes only
 screenstream. If the POM named the wrong dependency version, Central already has
 a coordinate that cannot be edited: fix the POM, bump the version, tag again.
+
+### The Maven dependency window
+
+Both artifacts are uploaded before either deployment is watched. For the
+shorter of the two waits — about 7 minutes on 0.4.0's numbers — screenstream's POM
+can name an `android-control-surface:<version>` that Central does not resolve yet.
+That window is accepted, not overlooked:
+
+- `verify` already retries a 404 for five minutes after `--wait` returns, for the
+  same CDN lag; a consumer that arrives in this window is the same case, and the
+  pipeline's own check waits it out.
+- both artifacts are part of one release transaction with one version. The
+  alternative — release the control surface, wait for it, then release
+  screenstream — cost 7½ minutes on every release for a window of roughly 7
+  minutes seen only by a consumer resolving the brand-new version.
+- a `FAILED` on either deployment still fails the job, and the message names the
+  deployment id and artifact (`deployment <id> FAILED validation; nothing was
+  published: <artifact>-<version>`).
+
+The next release's summary shows the saving: each `deployment <id> is PUBLISHED
+after <n>s` line is that deployment's own wait, and `total wait: <n>s` is the
+combined loop, which should sit near the larger line rather than their sum.
 
 ### Resume a PyPI-only failure
 
@@ -497,14 +521,17 @@ both archives:
    and `client/pyproject.toml` and creates the GitHub release as a draft. A tag
    that matches neither fails before any upload, and leaves no published
    release.
-5. **Maven publishes**: `publish.sh` for `android-control-surface`, waits
-   for `PUBLISHED`, then the same for `screenstream`, with `GRADLE_PUBLISH=1` so
-   the bundle carries the Gradle `.module` beside the POM (six files per
-   artifact). It needs the three required Maven secrets; without them the run
+5. **Maven publishes**: `publish.sh` uploads both `android-control-surface`
+   and `screenstream`, then one wait releases and watches both deployments,
+   with `GRADLE_PUBLISH=1` so the bundle carries the Gradle `.module` beside the
+   POM (six files per artifact). It needs the three required Maven secrets;
+   without them the run
    stops at the check instead of uploading. The layout build runs under
    `gradle/actions/setup-gradle`'s cache, and a repository `429`/`503` is
    retried three times before anything is uploaded, so a registry limit costs a
-   retry rather than a release attempt.
+   retry rather than a release attempt. The combined wait costs the slower
+   deployment, not their sum; the accepted POM-dependency window is described
+   [above](#the-maven-dependency-window).
 6. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.
