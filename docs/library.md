@@ -245,6 +245,12 @@ releases verify against the key below; 0.2.0 does not change the API.
 and waits for `PUBLISHED` before uploading `screenstream`, because the root POM
 names it. Every release since publishes both numbers together.
 
+0.3.0 is the exception on the metadata: it went out from the `build.sh` layout, so
+the `.module` is absent. Gradle 9.9.2 still resolves
+`io.github.mbanucu:screenstream:0.3.0` and its `android-control-surface`
+dependency from the POM (verified), and the release workflow sets
+`GRADLE_PUBLISH=1` again for later versions.
+
 The token is read from `CENTRAL_USERNAME`/`CENTRAL_PASSWORD` if they are set, and
 otherwise from the `central` server in `~/.m2/settings.xml` — the same place a
 `mvn deploy` on the same machine keeps it, so it is stored once and never typed
