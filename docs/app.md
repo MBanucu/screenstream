@@ -507,7 +507,14 @@ record_why=              - while recording, otherwise the stop reason (stopped,
 
 `.github/workflows/emulator-e2e.yml` runs `ci/emulator-e2e.sh` on every push to
 `main` and on `workflow_dispatch`. It is a post-merge check that a merged change
-still brings up a capture on a real Android runtime:
+still brings up a capture on a real Android runtime. A push always runs the
+headless `appop` route; a dispatch can select the dialog route instead:
+
+```sh
+gh workflow run emulator-e2e.yml -f grant_route=dialog
+```
+
+The gate:
 
 - A fresh API 35 `google_apis` `x86_64` AVD on `ubuntu-24.04`, with the KVM udev
   rule, and a **20-minute** job cap. The screen is set to **1440x3200 at 560
@@ -517,9 +524,10 @@ still brings up a capture on a real Android runtime:
 - The script refuses to pass without an `emulator-*` serial in the `device`
   state, builds the APK with `build.sh apk`, and installs it. A missing emulator
   or a physical phone is a failed run, not a skipped one.
-- It first takes the documented headless consent route: `appops set --uid
-  <package> PROJECT_MEDIA allow`, verifies the UID mode with `appops get`, then
-  verifies `grant=yes` through the provider, and revokes it in an `EXIT` trap.
+- On the `appop` route (the default, and the only route on a push) it first
+  takes the documented headless consent route: `appops set --uid <package>
+  PROJECT_MEDIA allow`, verifies the UID mode with `appops get`, then verifies
+  `grant=yes` through the provider, and revokes it in an `EXIT` trap.
 - A content-provider call cannot launch the consent activity from the
   background on API 35; logcat reports `Background activity launch blocked`.
   The gate therefore also starts `ScreenStreamActivity` explicitly with adb and
@@ -532,6 +540,15 @@ still brings up a capture on a real Android runtime:
   dismissed dialog or a `waiting_for_grant` reply fails the run. A blocked
   background start now fails in 5 s with `reason=launch_blocked` instead of
   consuming the first-frame timeout and claiming an unanswered dialog.
+- With `grant_route=dialog`, the script clears `PROJECT_MEDIA` in both UID and
+  package modes before the capture starts, so a leftover grant cannot skip the
+  dialog it is meant to exercise. It records the `uiautomator` dump to
+  `out/emulator/window.xml`, taps the positive button, and writes the point to
+  `out/emulator/dialog-tap.txt`. The start reply must then say
+  `state=streaming` **and** `grant_route=dialog`; a missing or empty dump, a
+  silent grant, or a tap that is not accepted fails the run even if a capture
+  starts anyway. Those artifacts are uploaded after a dialog dispatch even when
+  it passes. A push never selects this route.
 - `start --port 0 --scale 2` is the **synchronous control reply** from #1: it
   returns only after the first composited frame, with `state=streaming` and the
   port it bound. The script reads that port; it never polls the state file or
@@ -547,7 +564,8 @@ still brings up a capture on a real Android runtime:
   ffprobe only checks the size. The assertion is the container and the frame,
   not a byte-for-byte H.264 stream.
 - Control replies, the frame log, `adb devices` and the MP4 are written under
-  `out/emulator/` and uploaded when the job fails.
+  `out/emulator/` and uploaded when the job fails, or after a dialog dispatch
+  even when it passes.
 
 This is a **protocol and lifecycle gate**, not a MediaTek encoder or panel test.
 The AVD uses a software AVC encoder and SwiftShader; it proves the provider
@@ -556,8 +574,8 @@ timestamps and the MP4 finalisation. It does **not** prove
 `c2.mtk.avc.encoder`, the phone's 1440x3200 120 Hz panel, OEM power behaviour, or
 output quality; the self-hosted phone remains the check for those. The same
 boundary is pinned without a device by `test/test_emulator_e2e.py`: the
-fail-closed preflight, the control-reply fixtures and the frame/timestamp
-assertions.
+fail-closed preflight, the appop/dialog route parsing, the dialog-requires-a-tap
+decision, the control-reply fixtures and the frame/timestamp assertions.
 
 ## Recording to a file
 

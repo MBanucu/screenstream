@@ -28,6 +28,7 @@ import streamtest  # noqa: E402
 FIXTURES = HERE / "fixtures" / "emulator-control"
 SCRIPT = ROOT / "ci" / "emulator-e2e.sh"
 DISPLAY_SCRIPT = ROOT / "ci" / "emulator-display-profile.sh"
+WORKFLOW = ROOT / ".github" / "workflows" / "emulator-e2e.yml"
 PROJECTION_DIALOG = HERE / "fixtures" / "projection-dialog.xml"
 
 
@@ -48,6 +49,17 @@ class StartReplyTests(unittest.TestCase):
         self.assertEqual("2.0", fields["protocol"])
         self.assertEqual("8", fields["frames_looked"])
         self.assertEqual("appop", fields["grant_route"])
+
+    def test_a_dialog_start_names_the_dialog_route(self):
+        fields = probe.require_start(fixture("start-dialog.txt"), "720x1600",
+                                     "dialog")
+        self.assertEqual("dialog", fields["grant_route"])
+
+    def test_a_start_from_the_other_route_fails_the_route_assertion(self):
+        with self.assertRaises(probe.ProbeError) as caught:
+            probe.require_start(fixture("start.txt"), "720x1600", "dialog")
+        self.assertIn("granted by 'appop'", str(caught.exception))
+        self.assertIn("expected dialog", str(caught.exception))
 
     def test_waiting_for_grant_is_a_failure_not_a_capture(self):
         with self.assertRaises(probe.ProbeError) as caught:
@@ -83,6 +95,15 @@ class StartReplyTests(unittest.TestCase):
             capture_output=True, text=True, timeout=30)
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertEqual("43127", done.stdout.strip())
+
+    def test_the_cli_enforces_the_expected_grant_route(self):
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "ci" / "emulator_probe.py"), "start",
+             "--reply", str(FIXTURES / "start.txt"),
+             "--expect-size", "720x1600", "--expect-route", "dialog"],
+            capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("expected dialog", done.stderr)
 
     def test_the_cli_fails_for_a_waiting_start(self):
         done = subprocess.run(
@@ -246,6 +267,41 @@ class ProjectionDialogTests(unittest.TestCase):
         self.assertNotEqual(0, done.returncode)
         self.assertIn("no projection-dialog accept button", done.stderr)
 
+    def test_dialog_mode_accepts_a_captured_then_tapped_dialog(self):
+        probe.require_dialog_tap(
+            True, PROJECTION_DIALOG.read_text(encoding="utf-8"))
+
+    def test_dialog_mode_refuses_a_missing_dump(self):
+        with self.assertRaises(probe.ProbeError) as caught:
+            probe.require_dialog_tap(True, "")
+        self.assertIn("no non-empty uiautomator dump", str(caught.exception))
+        self.assertIn("did not appear", str(caught.exception))
+
+    def test_dialog_mode_refuses_a_dump_without_a_tap(self):
+        with self.assertRaises(probe.ProbeError) as caught:
+            probe.require_dialog_tap(
+                False, PROJECTION_DIALOG.read_text(encoding="utf-8"))
+        self.assertIn("did not tap", str(caught.exception))
+        self.assertIn("without the tap is not accepted", str(caught.exception))
+
+    def test_the_dialog_check_cli_refuses_a_silent_grant(self):
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "ci" / "emulator_probe.py"),
+             "dialog-check", "--tapped", "0",
+             "--dump", str(PROJECTION_DIALOG)],
+            capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("did not tap", done.stderr)
+
+    def test_the_dialog_check_cli_passes_a_tapped_dialog(self):
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "ci" / "emulator_probe.py"),
+             "dialog-check", "--tapped", "1",
+             "--dump", str(PROJECTION_DIALOG)],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual("dialog tapped", done.stdout.strip())
+
 
 class ShellPreflightTests(unittest.TestCase):
     """The shell script must fail without an emulator; a skip is not a pass."""
@@ -305,6 +361,67 @@ class ShellPreflightTests(unittest.TestCase):
         done = run_script(["--previous-apk"])
         self.assertEqual(2, done.returncode)
         self.assertIn("--previous-apk needs a path", done.stderr)
+
+    def test_the_default_grant_route_is_appop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.fake_adb(directory, "emulator-5554\tdevice")
+            env.pop("GRANT_ROUTE", None)
+            done = run_script(["--check-device"], env)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("grant route appop", done.stdout)
+
+    def test_the_dialog_route_is_selected_by_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.fake_adb(directory, "emulator-5554\tdevice")
+            env["GRANT_ROUTE"] = "dialog"
+            done = run_script(["--check-device"], env)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("grant route dialog", done.stdout)
+
+    def test_the_dialog_flag_selects_the_route(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.fake_adb(directory, "emulator-5554\tdevice")
+            env.pop("GRANT_ROUTE", None)
+            done = run_script(["--check-device", "--dialog"], env)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn("grant route dialog", done.stdout)
+
+    def test_an_unknown_grant_route_fails_before_a_device_is_used(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.fake_adb(directory, "")
+            env["GRANT_ROUTE"] = "bogus"
+            done = run_script(["--check-device"], env)
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("GRANT_ROUTE must be appop or dialog", done.stderr)
+
+
+class WorkflowDispatchTests(unittest.TestCase):
+    """The push path stays appop; dialog is a dispatch-only choice."""
+
+    def workflow(self):
+        return WORKFLOW.read_text(encoding="utf-8")
+
+    def test_dispatch_offers_appop_and_dialog_with_appop_default(self):
+        text = self.workflow()
+        self.assertIn("workflow_dispatch:\n    inputs:\n      grant_route:",
+                      text)
+        self.assertIn("- appop\n          - dialog", text)
+        self.assertIn("default: appop", text)
+
+    def test_the_emulator_step_passes_the_selected_route(self):
+        text = self.workflow()
+        self.assertRegex(
+            text,
+            r"GRANT_ROUTE:\s*\$\{\{\s*github\.event\.inputs\.grant_route"
+            r"\s*\|\|\s*'appop'\s*\}\}")
+        self.assertIn("script: bash ci/emulator-e2e.sh", text)
+
+    def test_dialog_artifacts_are_uploaded_even_when_the_run_passes(self):
+        text = self.workflow()
+        self.assertRegex(
+            text,
+            r"if:\s*failure\(\)\s*\|\|\s*"
+            r"github\.event\.inputs\.grant_route\s*==\s*'dialog'")
 
 
 class DisplayProfileScriptTests(unittest.TestCase):
