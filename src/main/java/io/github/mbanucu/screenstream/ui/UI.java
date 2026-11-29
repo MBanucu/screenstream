@@ -9,8 +9,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>The service is the source, and this is the only surface a library caller
  * needs: whether it is on, the latest screen, a synchronous read for a caller
- * already on a worker thread, the three encoders, and a subscription for the
- * live stream that #33 and #36 build on.
+ * already on a worker thread, the three encoders, the bounded event ring, and a
+ * subscription for the live stream that #33 and #36 build on.
  *
  * <p>Nothing here enables the accessibility service or asks for a permission. A
  * person enables it in the system's accessibility settings; with it off,
@@ -29,6 +29,9 @@ public final class UI {
     private static final CopyOnWriteArrayList<Listener> LISTENERS =
             new CopyOnWriteArrayList<>();
 
+    /** The bounded event history; the one-shot methods and #33 share it. */
+    private static final UiEventRing EVENTS = new UiEventRing();
+
     private UI() {
     }
 
@@ -40,6 +43,19 @@ public final class UI {
     /** The latest snapshot, or null while the service is off. */
     public static UiSnapshot current() {
         return UiService.latest();
+    }
+
+    /**
+     * The bounded ring of accessibility events, newest last.
+     *
+     * <p>The callback appends here and the service assigns the read's revision
+     * after it runs; this is the same history {@code ui_events} serves and the
+     * live stream will replay. The ring survives the service being disabled for
+     * the life of the process; {@link #available()} is what says no new events
+     * are arriving.
+     */
+    public static UiEventRing events() {
+        return EVENTS;
     }
 
     /**
@@ -90,16 +106,7 @@ public final class UI {
         if (format == null) {
             throw new IllegalArgumentException("no format to encode");
         }
-        switch (format) {
-            case XML:
-                return XmlEncoder.encode(snapshot);
-            case JSON:
-                return JsonEncoder.encode(snapshot);
-            case TEXT:
-                return TextEncoder.encode(snapshot);
-            default:
-                throw new IllegalArgumentException("unknown format " + format);
-        }
+        return UiEncoders.encode(snapshot, format);
     }
 
     /**
