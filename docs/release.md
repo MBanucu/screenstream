@@ -118,6 +118,12 @@ lost key means no future release can update an install, only replace it.
 that integer, and the app had none. A tag that is not `major.minor.patch`, or
 whose minor or patch is past 99, fails the job instead of inventing a code.
 
+Before the APK is attached, the job parses the built manifest with `aapt2` and
+fails unless it declares the control provider at
+`io.github.mbanucu.screenstream.control` with the `ControlProvider` class in its
+dex. A tag cut from a commit that predates the control surface — v0.2.1 did —
+therefore fails this gate instead of publishing an APK without it.
+
 A local `bash build.sh apk` is unchanged and still signs with this machine's
 debug key; `KEYSTORE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `VERSION_CODE` are
 what the release job passes to sign with the real one. The first release-signed
@@ -145,7 +151,9 @@ both archives:
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.
 5. **The APK job follows the tag**: `apk.yml` signs with the release keystore and
-   attaches `screenstream-<version>.apk` plus its `sha256`.
+   attaches `screenstream-<version>.apk` plus its `sha256`. It parses the built
+   APK's manifest with `aapt2` before uploading: a tag whose APK has no control
+   provider must fail.
 6. **Re-running is safe**: an already-published Maven version prints
    `deployment: already-published` and uploads nothing, so retrying the PyPI half
    does not spend a version number.

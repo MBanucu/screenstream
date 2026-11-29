@@ -110,6 +110,47 @@ jobs:
           ( cd out && sha256sum "screenstream-$version.apk" \
               > "screenstream-$version.apk.sha256" )
 
+      - name: The APK declares the control provider
+        run: |
+          set -euo pipefail
+          apk=out/screenstream-app.apk
+          authority=io.github.mbanucu.screenstream.control
+          provider=io.github.mbanucu.screenstream.ControlProvider
+          # A tag can predate the control surface (v0.2.1 did): the manifest is
+          # what the installed app answers content call from, so parse the built
+          # one rather than trusting the source tree the tag was cut from.
+          dump=$(aapt2 dump xmltree "$apk" --file AndroidManifest.xml) || {
+            echo "::error::aapt2 could not read $apk's AndroidManifest.xml"
+            exit 1
+          }
+          # The provider element and the attributes under it, up to the next
+          # element, so the authority and class must be on the same provider.
+          block=$(printf '%s\n' "$dump" | awk '
+            /^ *E: / { inside = ($0 ~ /^ *E: provider /) }
+            inside')
+          if ! printf '%s\n' "$block" | grep -qF "android:authorities" \
+              || ! printf '%s\n' "$block" | grep -qF "=\"$authority\"" \
+              || ! printf '%s\n' "$block" | grep -qF "=\"$provider\""; then
+            echo "::error::$apk does not declare the control provider $provider at $authority"
+            echo "It cannot answer content call --method status; refusing to attach it."
+            exit 1
+          fi
+          # The manifest naming a class is not the dex carrying it. The
+          # descriptor is a string in the dex, so this is the same check dexdump
+          # would make, without needing dexdump on PATH.
+          if ! unzip -p "$apk" classes.dex \
+              | grep -aF "L${provider//.//};" >/dev/null; then
+            echo "::error::$apk declares $provider but classes.dex has no L${provider//.//};"
+            exit 1
+          fi
+          {
+            echo "### control provider in $apk"
+            echo '```'
+            printf '%s\n' "$block"
+            echo '```'
+            echo "class descriptor \`L${provider//.//};\` is in classes.dex"
+          } >>"$GITHUB_STEP_SUMMARY"
+
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}

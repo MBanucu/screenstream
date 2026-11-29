@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""The release gate: an APK without the control provider never reaches a tag.
+
+``.github/workflows/apk.yml`` builds and signs the APK for a tag, then attaches
+it. Between the two it parses the built manifest with ``aapt2`` and refuses one
+that does not declare the control provider at
+``io.github.mbanucu.screenstream.control``, because the v0.2.1 asset predated
+the control surface and could not answer ``content call --method status``.
+
+This test reads the workflow as text, so it needs no YAML parser, no Android SDK
+and no phone: a renamed step, a dropped check or a gate moved after the upload
+fails here. ``docs/release.md`` is checked for the same promise, since the
+checklist is what a maintainer follows when cutting the tag.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "apk.yml"
+RELEASE_DOC = ROOT / "docs" / "release.md"
+
+AUTHORITY = "io.github.mbanucu.screenstream.control"
+PROVIDER = "io.github.mbanucu.screenstream.ControlProvider"
+GATE_STEP = "The APK declares the control provider"
+UPLOAD_STEP = "Attach to the release"
+
+
+def workflow():
+    return WORKFLOW.read_text(encoding="utf-8")
+
+
+def step_body(name):
+    """The lines under a job step, up to the next step, without parsing YAML."""
+    match = re.search(
+        r"^      - name: " + re.escape(name) + r"\n(.*?)(?=^      - name: |\Z)",
+        workflow(), re.M | re.S)
+    if match is None:
+        raise AssertionError("apk.yml has no step named %r" % name)
+    return match.group(1)
+
+
+class ApkReleaseGateTests(unittest.TestCase):
+
+    def test_the_gate_parses_the_built_manifest(self):
+        body = step_body(GATE_STEP)
+        # The built APK, not the tag's source tree: a tag can predate both.
+        self.assertIn("out/screenstream-app.apk", body)
+        self.assertIn("aapt2 dump xmltree", body)
+        self.assertIn("--file AndroidManifest.xml", body)
+        self.assertIn(AUTHORITY, body)
+        self.assertIn(PROVIDER, body)
+        # The declared class has to be in the dex the manifest is shipped with.
+        self.assertIn("classes.dex", body)
+        self.assertIn("set -euo pipefail", body)
+        # What was found goes on the run's summary, so a failure is diagnosable.
+        self.assertIn("GITHUB_STEP_SUMMARY", body)
+
+    def test_the_gate_runs_before_the_upload(self):
+        text = workflow()
+        self.assertLess(text.index("Build and sign"), text.index(GATE_STEP))
+        self.assertLess(text.index(GATE_STEP), text.index(UPLOAD_STEP))
+
+    def test_the_release_checklist_refuses_an_apk_without_the_provider(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("a tag whose APK has no control provider must fail", doc)
+        self.assertIn(AUTHORITY, doc)
+        self.assertIn("aapt2", doc)
+
+
+if __name__ == "__main__":
+    unittest.main()
