@@ -55,13 +55,22 @@ and then fails if either artifact exposes a different API between the two builds
 (compared with `javap`, not by trusting that they compile). It has an opt-in
 self-hosted Termux job (repository variable `TERMUX_RUNNER=true`) and
 `tools/termux-build.sh` for the phone itself. `.github/workflows/release.yml`
-publishes a release. Its Maven job runs `publish.sh` itself, once for
+publishes a release. Its runs are serialized (`concurrency: release`,
+`cancel-in-progress: false`) and every job has a `timeout-minutes`, so a dispatch
+cannot race a `published` event into two uploads and a hung build cannot occupy a
+runner for the six-hour default. Its Maven job runs `publish.sh` itself, once for
 `android-control-surface` and then for `screenstream` (the dependency has to
 exist first), rather than a second publishing path, with `GRADLE_PUBLISH=1` so
 both bundles carry the Gradle `.module`, given the secrets
 `SIGNING_KEY`, `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD`
-(`SIGNING_PASSWORD` is optional and absent for the unprotected release key). They
-are in this repository's Actions secrets, so a release run publishes instead of
+(`SIGNING_PASSWORD` is optional and absent for the unprotected release key).
+Those secrets live on the `maven` GitHub environment, so a run outside the
+release ref cannot read them; the job refuses to build unless the imported key's
+fingerprint matches
+[`release/gpg-fingerprint`](../release/gpg-fingerprint)
+(`2FDFEB31D3D8DE78F3411F97ED7C9674D046992C`), which is the key that signed the
+published `0.3.0` artifacts. They
+are configured in this repository, so a release run publishes instead of
 stopping at the check. Its PyPI job publishes the client with trusted publishing,
 described in [client.md](client.md).
 
