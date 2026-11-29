@@ -30,8 +30,36 @@ final class XmlEncoder {
         return xml.toString();
     }
 
+    /**
+     * One node's opening tag, as the dump would spell it.
+     *
+     * <p>A selector's {@code xml=} matcher is a fragment of a dump line in the
+     * capture app; the read-side model has no raw dump, so the matcher is run
+     * against this line instead. The attributes and their escaping are the
+     * encoder's, so a fragment such as {@code class="android.widget.EditText"}
+     * means the same thing on both sides.
+     */
+    static String nodeLine(UiNode node, int index) {
+        StringBuilder line = new StringBuilder(256).append("<node");
+        attributes(line, node, index);
+        return line.append(" />").toString();
+    }
+
     private static void append(StringBuilder xml, UiNode node, int index) {
         xml.append("  <node");
+        attributes(xml, node, index);
+        if (node.children.isEmpty()) {
+            xml.append(" />\n");
+            return;
+        }
+        xml.append(">\n");
+        for (int i = 0; i < node.children.size(); i++) {
+            append(xml, node.children.get(i), i);
+        }
+        xml.append("  </node>\n");
+    }
+
+    private static void attributes(StringBuilder xml, UiNode node, int index) {
         attr(xml, "index", Integer.toString(index));
         attr(xml, "text", node.text);
         attr(xml, "resource-id", node.id);
@@ -50,15 +78,6 @@ final class XmlEncoder {
         flag(xml, "selected", node.selected);
         attr(xml, "bounds", "[" + node.bounds[0] + "," + node.bounds[1] + "]"
                 + "[" + node.bounds[2] + "," + node.bounds[3] + "]");
-        if (node.children.isEmpty()) {
-            xml.append(" />\n");
-            return;
-        }
-        xml.append(">\n");
-        for (int i = 0; i < node.children.size(); i++) {
-            append(xml, node.children.get(i), i);
-        }
-        xml.append("  </node>\n");
     }
 
     private static void attr(StringBuilder xml, String name, String value) {

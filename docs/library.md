@@ -105,6 +105,13 @@ socket-side helper for a JVM caller: `UiClient.connect(port, timeoutMs)` and
 `read(timeoutMs)` return one `UiWire.Message` with its header, on the same wire
 as the Python client.
 
+`UI.gestures()` is the input side of the same grant: it returns a
+`UiSequenceRunner.Driver` while the service is enabled and null otherwise. The
+driver dispatches through `dispatchGesture`, serialises strokes, and backs
+`ui_tap`/`ui_swipe`/`ui_sequence`; the script grammar and the reply fields are in
+[ui-stream.md](ui-stream.md#gestures). It is not a second permission: enabling
+the service is the whole grant, and the pixel stream needs no part of it.
+
 The model, consent and wire are in [ui-stream.md](ui-stream.md); the app that
 drives the same code is in [app.md](app.md).
 

@@ -21,8 +21,9 @@ person turns it on.
 The `AccessibilityService` is in the app's manifest with
 `android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"`, and its
 XML asks for `typeAllMask`, `flagReportViewIds`,
-`flagRetrieveInteractiveWindows` and `canRetrieveWindowContent`. Android does
-not bind it until a person enables it in the system's accessibility settings.
+`flagRetrieveInteractiveWindows`, `canRetrieveWindowContent` and
+`canPerformGestures`. Android does not bind it until a person enables it in the
+system's accessibility settings.
 
 No install, `start`, `record`, `ui`, `ui_start` or other control call enables
 it. With it off:
@@ -150,6 +151,115 @@ no analytics or crash upload. A tree reaches disk only when `ui` writes a file o
 `ui_record` is on, and reaches a socket only when a client attaches to 7102. A
 bug report should carry `index.csv` and a redacted dump, never a raw dump of a
 password screen.
+
+## Gestures
+
+The same service that reads the tree can drive the phone. It dispatches a
+gesture through `AccessibilityService.dispatchGesture`, which is a **further
+capability of the same grant**: it is live only while the UI service is enabled,
+and enabling it is still the system's settings screen or the adb recipe above,
+never a control call. With the service off, `ui_tap`, `ui_swipe` and
+`ui_sequence` answer `result=2` with `why=accessibility off` and dispatch
+nothing; they never turn the service on. The projection grant is not involved.
+
+The methods are `ui_tap`, `ui_swipe` and `ui_sequence` — one gesture, one
+gesture with a duration, or a whole script in one call. The script is the capture
+app's `Sequence` grammar, so a harness port is mechanical. Instructions are
+separated by `;`, a value with a space is quoted, and the whole script is one
+`--extra script:s:"..."` (or the positional `arg`).
+
+| instruction | what it does |
+|---|---|
+| `tap x y` | a tap at a screen point, pressed for 50 ms |
+| `tap-id ID` | the centre of the first node whose resource id ends in `ID`, waiting 5000 ms |
+| `tap-id ID ms` | the same with an explicit wait |
+| `tap-text TEXT` | the centre of the first node with exactly that text, once its place has held still for two looks; waits 5000 ms |
+| `tap-text TEXT ms` | the same with an explicit wait |
+| `swipe x1 y1 x2 y2 ms` | a straight drag; `ms` defaults to 200 and is at most 5000 |
+| `text VALUE` | `ACTION_SET_TEXT` into the field that has the input focus, replacing its value |
+| `back`, `home` | the platform's global action |
+| `wait SELECTOR [ms]` | until the screen holds a node matching the selector; defaults to 3000 ms |
+| `wait-gone SELECTOR [ms]` | until it no longer holds one |
+| `wait-change [ms]` | until the next accessibility event, or the timeout |
+| `wait-quiet ms [timeout]` | until the screen has said nothing for `ms`, measured from now |
+| `expect SELECTOR` | now, or the step fails |
+| `expect-gone SELECTOR` | the node must be absent now, or the step fails |
+
+A selector is one or more matchers that must all hold on the **same** node:
+`id=NAME` (the last part of a resource id, or the full id), `text=VALUE`,
+`contains=VALUE` (a substring of the text or the content description),
+`desc=VALUE`, `class=VALUE`, and `xml=FRAGMENT` (a fragment of the node's line as
+the XML rendering writes it). Terms are space-separated, so a selector is quoted
+as one argument: `wait "id=card_name text=hotel" 3000`. The selector operators
+`scroll-top`, `scroll-to`, `tap-scroll` and `read` from the capture app are
+**not** implemented; a script that uses one is refused with the instruction
+number and `no instruction called ...`, before any gesture runs. `keyboard-off`
+is not implemented either; `back` is the action the platform gives when the
+keyboard consumes it.
+
+Three matchers are read from the modelled tree rather than the raw dump the
+capture app searches: `contains=` looks at the node's text or content
+description, not at every attribute, and `xml=` matches a fragment of the node's
+line as this app's XML rendering writes it. `text=`, `desc=` and `class=` compare
+those fields exactly. The reference's `stroke()` retries a refused dispatch up to
+ten times and treats a missing callback as success; this implementation does
+neither, because a retry after an unknown outcome is a second tap and a silent
+gesture is reported as a timeout.
+
+The safety rules are part of the method, not advice:
+
+- **Serialised.** One gesture is in flight at a time, for the whole process. The
+  next waits for the platform's `GestureResultCallback`, because two strokes at
+  once are one multi-touch gesture. A second gesture call — `ui_sequence`,
+  `ui_tap` or `ui_swipe` — while one is running is refused with `result=2` and
+  `why=a sequence is already running`, never interleaved.
+- **Bounded, never retried.** A gesture has its duration plus 2000 ms to finish.
+  A silent one is reported as `gesture timeout after N ms`, and it is not
+  dispatched again: a retry after an unknown outcome is a second tap.
+- **Inside the screen.** A point outside the snapshot's `screen` bounds, or a
+  node whose centre is outside them, fails the instruction with the point and
+  the bounds. Coordinates are never clamped.
+- **Parsed first.** The whole script is parsed before the first instruction, so a
+  typo at step 7 leaves steps 1–6 undone.
+- **Reads do not publish.** A wait polls the tree about every 100 ms, or as soon
+  as an event arrives, without a new revision; the one read at the end, or at the
+  failure, does publish, and its `revision` is what the reply carries.
+
+A reply always carries the result code and the fields below. `result` is the
+capture app's: `0` for the end of the script, `1` for a failed instruction, `2`
+for a script that could not be read, a sequence already running, or the service
+being off. A failed instruction names its 1-based `step`, its `instruction` as
+written, a one-line `why`, and the `revision` and `device_ns` of the snapshot
+read at the failure. On success those instruction fields are empty and the
+revision is the screen after the last step.
+
+| field | meaning |
+|---|---|
+| `result` | `0` done, `1` a step failed, `2` refused |
+| `state` | `ok` or `failed` |
+| `step` | the instruction that stopped the run, 1-based; `0` on success |
+| `steps` | how many instructions were attempted |
+| `instruction` | that instruction as written; empty on success |
+| `why` | why it stopped; empty on success |
+| `revision`, `device_ns` | the snapshot read at the end or at the failure |
+
+Every instruction is stamped on the snapshot clock (`device_ns`, from
+`elapsedRealtimeNanos`) and appended to `actions.jsonl` in the UI directory as
+one JSON object with exactly `start_ns`, `end_ns`, `kind` and `detail`. `kind` is
+the verb (`tap`, `swipe`, `text`, `back`, `home`, `wait`, `wait-gone`,
+`wait-change`, `wait-quiet`, `expect`, `expect-gone`, `tap-id`, `tap-text`);
+`detail` is the instruction as written, with ` — failed` appended when it stopped
+the run. The active recorder's writer thread appends and flushes one line at a
+time, so a sequence never waits for the disk; with no recording open the control
+thread appends the same line directly. The file is separate from `index.csv` and
+`events.ndjson`, and a row joins to them by `start_ns`/`end_ns` against
+`device_ns`.
+
+The UI port does **not** carry a fifth message kind. Its four kinds and 44-byte
+header are unchanged, so an old consumer keeps working; a gesture's result is
+the control reply above, and the per-instruction record is `actions.jsonl`. A
+future result stream would be a new flag bit under the version policy above,
+not a reinterpretation of a snapshot or an event.
 
 ## Transport and trust
 

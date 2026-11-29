@@ -132,6 +132,19 @@ public final class UI {
     }
 
     /**
+     * The gesture driver, or null while the service is off.
+     *
+     * <p>This is the input half of the same accessibility grant: it can dispatch
+     * only because the service is enabled, it never enables it, and a caller
+     * that has the read side has this one too. {@link UiMethods} is what turns
+     * the driver into {@code ui_tap}, {@code ui_swipe} and {@code ui_sequence}.
+     */
+    public static UiSequenceRunner.Driver gestures() {
+        UiService service = UiService.bound();
+        return service == null ? null : service.gestureDriver();
+    }
+
+    /**
      * Receive every new revision on the service's worker thread.
      *
      * <p>A listener that blocks delays the producer, so a consumer that cannot

@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.mbanucu.control.Args;
 import io.github.mbanucu.control.Reply;
@@ -20,9 +21,10 @@ import io.github.mbanucu.control.Reply;
  * <p>{@code ui} reads one snapshot, encodes it, writes it atomically and replies
  * with the path; {@code ui_events} serves the bounded event ring; {@code
  * ui_status} is the cheap poll; {@code ui_start} and {@code ui_stop} own the
- * loopback stream. The Android provider only supplies the directories and the
- * live {@link Source}, which is what lets the tests here run on the build
- * machine with no phone.
+ * loopback stream; {@code ui_tap}, {@code ui_swipe} and {@code ui_sequence}
+ * drive the phone through the same accessibility grant. The Android provider
+ * only supplies the directories and the live {@link Source}, which is what lets
+ * the tests here run on the build machine with no phone.
  *
  * <p>The payload is never in the reply: the {@code key=value} grammar is one
  * line per field, so multi-line XML cannot survive it. A path is also what
@@ -58,7 +60,26 @@ public final class UiMethods {
         default UiSnapshot snapshot(String scope, UiTrigger trigger) {
             return snapshot(scope);
         }
+
+        /**
+         * The gesture driver, or null when this source cannot dispatch.
+         *
+         * <p>The Android source returns {@link UI#gestures()}; a fake used for
+         * the read side leaves the default, so a gesture call is refused with a
+         * sentence rather than a {@code NullPointerException}.
+         */
+        default UiSequenceRunner.Driver gestures() {
+            return null;
+        }
     }
+
+    /**
+     * Only one sequence runs at a time. Two gestures never overlap anyway - the
+     * gate in the driver serialises them - but two scripts interleaving would
+     * make each step's preconditions a race, so the second call is refused
+     * rather than queued behind a script whose length it cannot know.
+     */
+    private static final AtomicBoolean SEQUENCING = new AtomicBoolean();
 
     /** A path outside the app's own directories; the caller turns it into 400. */
     private static final class Refused extends Exception {
@@ -92,8 +113,9 @@ public final class UiMethods {
         this.roots = Collections.unmodifiableList(all);
     }
 
-    /** One of {@code ui}, {@code ui_events}, {@code ui_status}, {@code ui_start}
-     * or {@code ui_stop}, or null. */
+    /** One of {@code ui}, {@code ui_events}, {@code ui_status}, {@code ui_start},
+     * {@code ui_stop}, {@code ui_record}, {@code ui_clear}, {@code ui_marker},
+     * {@code ui_tap}, {@code ui_swipe} or {@code ui_sequence}, or null. */
     public Reply handle(String method, Args extras) {
         switch (method) {
             case "ui":
@@ -112,6 +134,12 @@ public final class UiMethods {
                 return clear();
             case "ui_marker":
                 return marker();
+            case "ui_tap":
+                return tap(extras);
+            case "ui_swipe":
+                return swipe(extras);
+            case "ui_sequence":
+                return sequence(extras);
             default:
                 return null;
         }
@@ -446,6 +474,120 @@ public final class UiMethods {
                 "device_ns", snapshot.device_ns,
                 "revision", snapshot.revision,
                 "n", recorder.lastN());
+    }
+
+    // --- gestures ----------------------------------------------------------
+
+    /**
+     * {@code ui_tap x y}: one instruction, with the same arming and reply as a
+     * one-step sequence.
+     */
+    private Reply tap(Args extras) {
+        Integer x = integer(extras, "x");
+        Integer y = integer(extras, "y");
+        if (x == null || y == null) {
+            return Reply.keyValue(400, "error", "ui_tap needs whole-number x and y extras");
+        }
+        return gesture("tap " + x + " " + y);
+    }
+
+    /**
+     * {@code ui_swipe x1 y1 x2 y2 [ms]}: one stroke, default duration 200 ms,
+     * as the capture app.
+     */
+    private Reply swipe(Args extras) {
+        Integer x1 = integer(extras, "x1");
+        Integer y1 = integer(extras, "y1");
+        Integer x2 = integer(extras, "x2");
+        Integer y2 = integer(extras, "y2");
+        if (x1 == null || y1 == null || x2 == null || y2 == null) {
+            return Reply.keyValue(400, "error",
+                    "ui_swipe needs whole-number x1, y1, x2 and y2 extras");
+        }
+        Integer ms = integer(extras, "ms");
+        if (ms == null && extras.has("ms")) {
+            return Reply.keyValue(400, "error", "ui_swipe ms must be a whole number");
+        }
+        if (ms == null) {
+            ms = 200;
+        }
+        return gesture("swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + ms);
+    }
+
+    /**
+     * {@code ui_sequence script}: the whole script in one call.
+     *
+     * <p>The script is parsed before anything is dispatched, so a typo at step 7
+     * does not leave steps 1-6 done. The reply always carries the result code
+     * and, when a step stopped the run, that instruction and the snapshot
+     * revision at the failure.
+     */
+    private Reply sequence(Args extras) {
+        String script = extras.string("script");
+        if (script == null || script.trim().isEmpty()) {
+            script = extras.string(Args.ARG);
+        }
+        if (script == null || script.trim().isEmpty()) {
+            return Reply.keyValue(400, "error",
+                    "ui_sequence needs a script extra, such as "
+                            + "\"tap 540 1200; text Alice; tap-id save\"");
+        }
+        return gesture(script);
+    }
+
+    /** Parses and runs a script, refusing rather than half-running a bad one. */
+    private Reply gesture(String script) {
+        if (!source.available()) {
+            return outcome(UiOutcome.unavailable("accessibility off"));
+        }
+        UiSequenceRunner.Driver driver = source.gestures();
+        if (driver == null) {
+            return outcome(UiOutcome.unavailable("gestures are not available"));
+        }
+        UiSequence sequence;
+        try {
+            sequence = UiSequence.parse(script);
+        } catch (IllegalArgumentException refused) {
+            return outcome(UiOutcome.refused(Reply.oneLine(refused.getMessage())));
+        }
+        if (!SEQUENCING.compareAndSet(false, true)) {
+            return outcome(UiOutcome.busy());
+        }
+        UiOutcome outcome;
+        try {
+            UiSequenceRunner runner = new UiSequenceRunner(driver,
+                    action -> UiRecorder.recordAction(new File(defaultRoot, "ui"), action));
+            outcome = runner.run(sequence);
+        } finally {
+            SEQUENCING.set(false);
+        }
+        return outcome(outcome);
+    }
+
+    /** The documented action-reply fields; empty strings keep every key present. */
+    private static Reply outcome(UiOutcome outcome) {
+        return Reply.keyValue(outcome.ok() ? 0 : 400,
+                "result", outcome.code,
+                "state", outcome.ok() ? "ok" : "failed",
+                "step", outcome.step,
+                "steps", outcome.steps,
+                "instruction", outcome.instruction,
+                "why", outcome.why,
+                "revision", outcome.revision,
+                "device_ns", outcome.device_ns);
+    }
+
+    /** A whole-number extra, or null when it is missing or not one. */
+    private static Integer integer(Args extras, String name) {
+        String raw = extras.string(name);
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(raw.trim());
+        } catch (NumberFormatException notANumber) {
+            return null;
+        }
     }
 
     private static int deleteTree(File file) {

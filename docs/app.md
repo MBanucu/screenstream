@@ -186,6 +186,11 @@ adb shell content call --uri $AUTH --method ui_status
 adb shell content call --uri $AUTH --method ui_start \
     --extra port:i:7102 --extra events:b:true --extra formats:s:json
 adb shell content call --uri $AUTH --method ui_stop
+
+# One gesture, or a whole script in one call, on the same grant.
+adb shell content call --uri $AUTH --method ui_tap --extra x:i:540 --extra y:i:1200
+adb shell content call --uri $AUTH --method ui_sequence \
+    --extra 'script:s:tap 540 1200; text Alice; tap-id save; wait text=Saved 3000'
 ```
 
 `ui` takes `format:s:xml|json|text` (default `xml`), `to:s:<path>` and
@@ -219,6 +224,13 @@ serving; `ui_clients` is the same number as `clients` (kept for #35 readers), an
 `record_max` and `record_why` fields describe a file recording; `record_why` is
 `-` while it runs and the one-line reason after it stops.
 
+`ui_tap`, `ui_swipe` and `ui_sequence` are the gesture methods. They answer the
+capture app's result code in `result` (`0` done, `1` a step failed, `2` refused,
+including the service being off), `state`, `step`, `steps`, `instruction`, `why`,
+`revision` and `device_ns`; a failed step names itself and the snapshot read at
+the failure. The grammar is in [ui-stream.md](ui-stream.md#gestures). Every
+instruction also lands in `actions.jsonl` beside the recording, described below.
+
 ### Recording a run to files
 
 `ui_record` writes snapshots and events into the app's external files directory,
@@ -228,6 +240,7 @@ so a run can be re-read after the phone is gone. The layout is:
 Android/data/$PKG/files/ui/
   index.csv        n,device_ns,wall_ms,revision,trigger,bytes,format
   events.ndjson    one #33 event line per line, byte for byte
+  actions.jsonl    one gesture instruction per line, start_ns..end_ns
   ui-00001.json    one snapshot per n, in the format chosen at record time
   ui-00002.json
   latest.json      the newest, overwritten atomically
@@ -237,8 +250,25 @@ Android/data/$PKG/files/ui/
 accessibility change, `request` for an explicit `ui` call and `clock` for a
 `ui_marker`. `wall_ms` is the host-independent wall clock at the read;
 `device_ns` is the value that joins to a frame. A run stops at the byte ceiling
-without filling the card: the writer closes both append streams and `ui_status`
+without filling the card: the writer closes the append streams and `ui_status`
 reports `record=off` and `record_why=ceiling`.
+
+`actions.jsonl` is written by `ui_tap`, `ui_swipe` and `ui_sequence`, whether or
+not a snapshot recording is open, and every line is one instruction with exactly
+`start_ns`, `end_ns`, `kind` and `detail`:
+
+```json
+{"start_ns":97123456789012,"end_ns":97123456789062,"kind":"tap","detail":"tap 540 1200"}
+```
+
+`start_ns` and `end_ns` are `elapsedRealtimeNanos()`, the snapshot clock, so an
+action joins to `index.csv` and to a frame by `device_ns`; `kind` is the verb
+and `detail` is the instruction as written, with ` — failed` appended when it
+stopped the run. While a recording is open its writer thread appends and flushes
+one line at a time; with none open the control thread writes the same line. The
+action lines count toward the same directory ceiling as snapshots and events, so
+a full card stops the run before it fills up. The gesture grammar, its selectors
+and its safety rules are in [ui-stream.md](ui-stream.md#gestures).
 
 ```bash
 # Record json (the default) until stopped, then pull the whole directory.

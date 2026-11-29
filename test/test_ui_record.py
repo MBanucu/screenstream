@@ -31,6 +31,8 @@ PURE_UI = ("UiFormat.java", "UiTrigger.java", "UiNode.java", "UiSnapshot.java",
            "XmlEncoder.java", "JsonEncoder.java", "TextEncoder.java",
            "UiEncoders.java", "UiEvent.java", "UiEventRing.java", "UiFiles.java",
            "UiRecorder.java", "UiMethods.java", "UiWire.java", "UiServer.java",
+           "UiAction.java", "UiSelector.java", "UiInstruction.java", "UiSequence.java",
+           "UiOutcome.java", "UiGestureGate.java", "UiSequenceRunner.java",
            "UiClient.java")
 PURE_CONTROL = ("Args.java", "Reply.java", "ControlContract.java")
 
@@ -114,6 +116,7 @@ class UiRecordTests(unittest.TestCase):
         self.assertIn("index, events, atomic latest", self.probe.stdout)
         self.assertIn("ceiling, truncation/continuation", self.probe.stdout)
         self.assertIn("ui_record/ui_clear/ui_marker", self.probe.stdout)
+        self.assertIn("actions.jsonl", self.probe.stdout)
 
     def test_the_index_header_and_rows_are_the_documented_shape(self):
         rows = index_rows(self.directory("writer_dir"))
@@ -267,6 +270,31 @@ class UiRecordTests(unittest.TestCase):
             self.assertTrue(snapshot is None or snapshot in revisions,
                             "event snapshot %r has no index row" % snapshot)
 
+    def test_the_action_log_is_written_by_the_recorder_thread(self):
+        directory = self.directory("actions_dir")
+        self.assertEqual("2", self.summary["actions_written"])
+        lines = [line for line in (directory / "actions.jsonl")
+                 .read_text(encoding="utf-8").splitlines() if line]
+        self.assertEqual(2, len(lines))
+        first, second = (json.loads(line) for line in lines)
+        self.assertEqual(["start_ns", "end_ns", "kind", "detail"], list(first))
+        self.assertEqual("tap", first["kind"])
+        self.assertEqual("tap 540 1200", first["detail"])
+        self.assertEqual(97123456789012, first["start_ns"])
+        self.assertEqual(97123456789062, first["end_ns"])
+        self.assertEqual("expect", second["kind"])
+        self.assertEqual("expect text=Done — failed", second["detail"])
+
+    def test_an_action_with_no_recording_still_lands_in_the_ui_directory(self):
+        directory = self.directory("standalone_dir")
+        lines = [line for line in (directory / "actions.jsonl")
+                 .read_text(encoding="utf-8").splitlines() if line]
+        self.assertEqual(1, len(lines))
+        action = json.loads(lines[0])
+        self.assertEqual(["start_ns", "end_ns", "kind", "detail"], list(action))
+        self.assertEqual("back", action["kind"])
+        self.assertEqual("back", action["detail"])
+
     def test_the_control_method_reports_and_names_the_run(self):
         self.assertTrue(self.summary["record_path"].endswith("/control/files/ui"))
         status = self.summary["record_status"]
@@ -296,11 +324,14 @@ class UiRecordTests(unittest.TestCase):
 
     def test_the_docs_name_the_recording_layout_and_methods(self):
         contract = CONTRACT.read_text(encoding="utf-8")
-        for method in ("ui_record", "ui_clear", "ui_marker"):
+        for method in ("ui_record", "ui_clear", "ui_marker", "ui_tap", "ui_swipe",
+                       "ui_sequence"):
             self.assertIn("| `%s` |" % method, contract)
         app = APP_DOC.read_text(encoding="utf-8")
         self.assertIn("index.csv", app)
         self.assertIn("events.ndjson", app)
+        self.assertIn("actions.jsonl", app)
+        self.assertIn("start_ns", app)
         self.assertIn('adb pull "/sdcard/Android/data/$PKG/files/ui"', app)
         self.assertIn("--method ui_record", app)
         self.assertNotIn("owner-only", app)
