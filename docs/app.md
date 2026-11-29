@@ -183,7 +183,7 @@ adb shell content call --uri $AUTH --method ui_status
 
 # The live stream: snapshots and events on 127.0.0.1:7102.
 adb shell content call --uri $AUTH --method ui_start \
-    --extra port:i:7102 --extra events:z:true --extra formats:s:json
+    --extra port:i:7102 --extra events:b:true --extra formats:s:json
 adb shell content call --uri $AUTH --method ui_stop
 ```
 
@@ -223,7 +223,7 @@ then every newer revision. It takes:
 | extra | default | meaning |
 |---|---|---|
 | `port:i:N` | `7102` | UI port; `0` asks the kernel for a free one |
-| `events:z:B` | `true` | send accessibility events as well as snapshots |
+| `events:b:B` | `true` | send accessibility events as well as snapshots |
 | `formats:s:L` | `json` | comma list of `xml`, `json`, `text`; one snapshot message per format per revision |
 | `history:i:N` | `0` | replay at most the last N events to a new subscriber |
 
