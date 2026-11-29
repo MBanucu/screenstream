@@ -110,6 +110,89 @@ jobs:
           ( cd out && sha256sum "screenstream-$version.apk" \
               > "screenstream-$version.apk.sha256" )
 
+      # --clobber makes a re-run replace the asset, so the thing that is attached
+      # has to be the same identity every time: the pinned certificate, the tag's
+      # versionName and the formula's versionCode, ordered after the last release.
+      - name: The signer and the version are the released ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=out/screenstream-app.apk
+          version="${TAG#v}"
+
+          # The certificate is checked in, not a secret: a repository variable or
+          # a secret can change silently, and the one thing a rotated key must not
+          # do is quietly replace the release key.
+          expected_signer=$(tr -d '[:space:]' < release/keystore.sha256)
+          signer=$(apksigner verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr 'A-F' 'a-f')
+          if [ -z "$signer" ]; then
+            echo "::error::apksigner printed no SHA-256 signer certificate for $apk"
+            exit 1
+          fi
+          if [ "$signer" != "$expected_signer" ]; then
+            echo "::error::the APK signer is $signer, expected $expected_signer from release/keystore.sha256"
+            echo "An APK signed with another key cannot update the installed app."
+            echo "The rotation procedure is in docs/release.md; do not change the pin silently."
+            exit 1
+          fi
+
+          # aapt2 reads the built manifest, not the source tree: a build that
+          # ignored VERSION or VERSION_CODE is exactly what this catches.
+          badging=$(aapt2 dump badging "$apk")
+          name=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          code=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          [ -n "$name" ] && [ -n "$code" ] || {
+            echo "::error::aapt2 badging has no versionName/versionCode for $apk"
+            exit 1
+          }
+          IFS=. read -r major minor patch <<<"$version"
+          expected_code=$((major * 10000 + minor * 100 + patch))
+          if [ "$name" != "$version" ]; then
+            echo "::error::$apk declares versionName '$name', the tag is $version"
+            exit 1
+          fi
+          if [ "$code" != "$expected_code" ]; then
+            echo "::error::$apk declares versionCode $code, $version is $expected_code"
+            exit 1
+          fi
+
+          # The latest published release (never this tag) sets the floor a package
+          # manager needs to see an update. A lower code would install as a
+          # downgrade, or not at all.
+          latest_code=0
+          latest_tag=""
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            [ "$tag" = "$TAG" ] && continue
+            candidate=${tag#v}
+            IFS=. read -r a b c <<<"$candidate"
+            if [[ "${a:-}" =~ ^[0-9]+$ && "${b:-}" =~ ^[0-9]+$ && "${c:-}" =~ ^[0-9]+$ ]]; then
+              n=$((a * 10000 + b * 100 + c))
+              if [ "$n" -gt "$latest_code" ]; then
+                latest_code=$n
+                latest_tag=$tag
+              fi
+            fi
+          done < <(gh release list --exclude-drafts --limit 100 \
+            --json tagName --jq '.[].tagName')
+          if [ "$code" -le "$latest_code" ]; then
+            echo "::error::$TAG's code $code is not greater than $latest_tag's $latest_code"
+            echo "A package manager will not order this as an update."
+            exit 1
+          fi
+
+          {
+            echo "### APK identity for $TAG"
+            echo "- signer SHA-256 \`$signer\` (pinned in \`release/keystore.sha256\`)"
+            echo "- versionName \`$name\`, versionCode \`$code\`"
+            echo "- previous release ${latest_tag:-none} code \`$latest_code\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
       - name: The APK declares the control provider
         run: |
           set -euo pipefail

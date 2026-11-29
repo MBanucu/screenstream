@@ -69,5 +69,53 @@ class ApkReleaseGateTests(unittest.TestCase):
         self.assertIn("aapt2", doc)
 
 
+SIGNER_STEP = "The signer and the version are the released ones"
+KEY_PIN = ROOT / "release" / "keystore.sha256"
+RELEASE_CERT_SHA256 = (
+    "99791f6b567bc0da493f7b3ead9a9377532fe5b2675792f686e097814349c589")
+
+
+class ApkIdentityTests(unittest.TestCase):
+    """The signer and version are checked, not just printed (issue #65)."""
+
+    def test_the_pinned_certificate_is_the_known_release_certificate(self):
+        # A checked-in record, not a secret that can change silently.
+        self.assertEqual(KEY_PIN.read_text(encoding="utf-8").strip(),
+                         RELEASE_CERT_SHA256)
+
+    def test_the_signer_is_compared_with_the_pin(self):
+        body = step_body(SIGNER_STEP)
+        self.assertIn("apksigner verify --print-certs", body)
+        self.assertIn("Signer #1 certificate SHA-256 digest", body)
+        self.assertIn("release/keystore.sha256", body)
+        self.assertIn('if [ "$signer" != "$expected_signer" ]', body)
+        self.assertIn("set -euo pipefail", body)
+
+    def test_the_badging_matches_the_tag_and_the_version_code_formula(self):
+        body = step_body(SIGNER_STEP)
+        self.assertIn("aapt2 dump badging", body)
+        self.assertIn("versionName", body)
+        self.assertIn("versionCode", body)
+        self.assertIn("major * 10000 + minor * 100 + patch", body)
+        self.assertIn('if [ "$name" != "$version" ]', body)
+        self.assertIn('if [ "$code" != "$expected_code" ]', body)
+
+    def test_the_code_must_be_higher_than_every_published_release(self):
+        body = step_body(SIGNER_STEP)
+        self.assertIn("gh release list --exclude-drafts", body)
+        self.assertIn('if [ "$code" -le "$latest_code" ]', body)
+
+    def test_the_identity_gate_runs_before_the_upload(self):
+        text = workflow()
+        self.assertLess(text.index("Build and sign"), text.index(SIGNER_STEP))
+        self.assertLess(text.index(SIGNER_STEP), text.index(UPLOAD_STEP))
+
+    def test_the_docs_record_the_rotation_procedure(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("release/keystore.sha256", doc)
+        self.assertIn("old key can no longer update installs", doc)
+        self.assertIn("uninstall", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
