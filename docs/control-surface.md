@@ -167,7 +167,7 @@ has no `token` method.
 | `grant` | — | `grant`, `grant_route`, `package`, and when not granted `reason`, `command`, `fallback`, `revoke_command` |
 | `start` | `port`, `encoded_port`, `scale`, `timeout_ms`, `record` | `state=streaming` after the first composited frame, or `state=failed`/`state=waiting_for_grant` |
 | `stop` | — | final state; `recording_file` when a recording was being written |
-| `record` | — | the open recording's path in `recording` |
+| `record` | — | the open recording's path in `recording`, or `code=400` with `reason=no_composited_frame` when there is no frame to seed it |
 | `recording` | — | ends the recording, waits for the index, adds `recording_file` |
 | `ui` | `format`, `to`, `scope` | `state=ok`, `format`, `device_ns`, `revision`, `bytes`, `path`; `state=failed` + `why=accessibility off` when the service is off, and `error=refused:` for a `to` outside the app's own files/cache |
 | `ui_events` | `n`, `since` | one `event=<json>` line per accessibility event, newest last |

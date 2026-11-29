@@ -36,9 +36,10 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>The cost is the colour conversion the compositor would otherwise do: the
  * encoder wants YUV and the stream is RGBA, so this converts on its own thread and
- * drops frames the encoder cannot keep up with. A still screen therefore records as
- * a still MP4 - no frames means nothing to encode - and a busy screen records at
- * whatever rate the conversion allows.
+ * drops frames the encoder cannot keep up with. A still screen is seeded with its
+ * last composited frame when the recording starts, so it becomes a one-frame MP4
+ * rather than an empty file; a busy screen records at whatever rate the conversion
+ * allows.
  *
  * <p>Timestamps are the stream's own presentation times, shifted so the file starts
  * at zero.
@@ -63,16 +64,14 @@ final class Recorder {
     private final ArrayBlockingQueue<ScreenStream.Frame> queue = new ArrayBlockingQueue<>(QUEUE);
     /** Consumers of the encoded samples besides the file; see {@link Sink}. */
     private final List<Sink> sinks = new CopyOnWriteArrayList<>();
+    private final RecordingClock clock = new RecordingClock();
     private volatile MediaFormat outputFormat;
 
     private volatile boolean ending;
     private volatile boolean closed;
-    private volatile long frames;
-    private volatile long lastUs;
     private volatile String failure;
     private int track = -1;
     private boolean started;
-    private long baseUs = -1;
 
     /**
      * Something else that wants the encoded samples: the live stream is one.
@@ -174,16 +173,16 @@ final class Recorder {
      * while there is none. This is what the file's zero is on the stream's clock.
      */
     long startedAtUs() {
-        return baseUs;
+        return clock.baseUs();
     }
 
     long frames() {
-        return frames;
+        return clock.frames();
     }
 
     /** How long the file is so far, from the last timestamp written. */
     long milliseconds() {
-        return lastUs / 1000;
+        return clock.milliseconds();
     }
 
     /** Why it stopped early, or null. */
@@ -273,11 +272,7 @@ final class Recorder {
         // the planes are views with their own padding and add up to more than the
         // buffer the encoder will accept.
         int size = input.capacity();
-        long us = frame.timestampNs / 1000;
-        if (baseUs < 0) {
-            baseUs = us;
-        }
-        codec.queueInputBuffer(index, 0, size, Math.max(0, us - baseUs), 0);
+        codec.queueInputBuffer(index, 0, size, clock.baseFor(frame.timestampNs), 0);
     }
 
     /**
@@ -373,8 +368,7 @@ final class Recorder {
         for (Sink sink : sinks) {
             sink.sample(buffer, info);
         }
-        frames++;
-        lastUs = info.presentationTimeUs;
+        clock.wrote(info.presentationTimeUs);
     }
 
     /** Asks the encoder for its last frames and waits for the end-of-stream flag. */

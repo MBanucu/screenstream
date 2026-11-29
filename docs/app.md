@@ -130,6 +130,7 @@ frames_changed=3
 recording=-
 recorded_frames=0
 recording_from_ns=0
+recording_from_ns_state=none
 grant=yes
 grant_route=appop
 }]
@@ -137,13 +138,15 @@ grant_route=appop
 
 `status` includes at least `state`, `port`, `protocol`, `encoded_port`, `frames_looked`,
 `frames_changed`, `frames_sent`, `frames_skipped`, `recording`,
-`recorded_frames`, `recording_from_ns`, `grant` and `grant_route`. It also
-carries the UI stream's `ui_port`, `ui_clients` and `ui_dropped`. `record`
-starts an MP4 in the app's `recordings/` directory and replies with its path in
-`recording`; `recording` ends that file, waits for its index and adds
-`recording_file=` with the path it wrote. `stop` ends the capture, finalising a
-recording first, waits until the reply says `state=stopped`, and adds
-`recording_file=` if a recording was being written.
+`recorded_frames`, `recording_from_ns`, `recording_from_ns_state`, `grant` and
+`grant_route`. It also carries the UI stream's `ui_port`, `ui_clients` and
+`ui_dropped`. `record` starts an MP4 in the app's `recordings/` directory and
+replies with its path in `recording`; if no composited frame has arrived yet it
+refuses with `code=400`, `reason=no_composited_frame` and no `recording` path.
+`recording` ends that file, waits for its index and adds `recording_file=` with
+the path it wrote. `stop` ends the capture, finalising a recording first, waits
+until the reply says `state=stopped`, and adds `recording_file=` if a recording
+was being written.
 
 `client/control.py` wraps the call and parses the Bundle:
 
@@ -439,7 +442,11 @@ recording=               the MP4 being written, or - when there is none
 recorded_frames=         frames written to it (or to the last one)
 recorded_ms=             its length so far, from the last frame written
 recording_from_ns=       the file's zero on the stream's clock: a frame's
-                         timestamp minus this is where its picture is in it
+                         timestamp minus this is where its picture is in it.
+                         - while a running recording has no frame yet
+recording_from_ns_state= known when recording_from_ns is a real device
+                         timestamp, unknown while a recording has no frame,
+                         none when no recording has run
 encoded_port=            the encoded stream's bound port, or - when it is not serving
 encoded_clients=         viewers attached to it
 encoded_frames=          samples the encoder produced for them
@@ -526,8 +533,15 @@ was also on the stream.
 What that costs is the colour conversion the compositor would otherwise do, and it
 is visible in the files: the encoder wants YUV, the stream is RGBA, so the
 conversion runs on its own thread and drops frames the encoder cannot keep up
-with. A still screen records as a still video, and a busy one keeps only the frames
-that thread got through.
+with. A busy screen keeps only the frames that thread got through.
+
+A still screen would otherwise have no frame to encode: the stream numbers only
+frames that changed, and the muxer starts on the first sample. So `record` seeds
+the encoder with the newest composited frame the capture is holding. Starting a
+recording on a still screen therefore writes a one-frame MP4 whose `moov` is
+written by the normal `recording`/`stop` finalisation. If the capture has no
+composited frame at all, `record` refuses instead of naming an empty file:
+`code=400`, `reason=no_composited_frame`, and `recording=-`.
 
 That is why the file's frame *numbers* are not the stream's. It starts wherever
 the capture was when recording began, so its first frame is stream frame n rather
@@ -535,6 +549,16 @@ than 0, and the dropped frames mean it holds a subset. What is exact is the time
 each frame carries the stream's own timestamp, shifted so the file starts at zero,
 and `recording_from_ns` is that shift. A test that passed on a frame at `ts_ns`
 looks for it at `ts_ns - recording_from_ns`.
+
+`recording_from_ns` is only defined once the file has a frame. The `record` reply
+can arrive before the seed has been encoded, so it answers
+`recording_from_ns=-` with `recording_from_ns_state=unknown`; a later `status`
+turns that into the positive device timestamp and `known`. After `recording` (or
+`stop`) has finalised a file with at least one frame, the reply carries its
+numeric `recording_from_ns`, which is what a harness should read. The value is
+never `0` for a recording that has frames. `recording_from_ns_state=none` means
+no recording has run, and the historical `recording_from_ns=0` there is not a
+base to subtract.
 
 Measured on this phone, 1440x3200: a 9 s capture wrote 66 frames to a 2.9 MB file,
 `ffprobe` reads it as h264 1440x3200, 9.01 s, 66 frames, and a frame from the

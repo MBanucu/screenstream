@@ -382,8 +382,16 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
                 .format(new Date()) + ".mp4";
         File file = new File(directory, name);
         if (!ScreenStream.record(file)) {
-            return Reply.of(400, appendError(ScreenStream.report(),
-                    "could not start recording to " + file));
+            // The refusal names its cause, and the reply never carries this file:
+            // `recording` is - because no recorder was installed.
+            String body = ScreenStream.report();
+            String reason = ScreenStream.recordFailureReason();
+            if (reason != null) {
+                body = append(body, "reason", reason);
+            }
+            String why = ScreenStream.recordFailure();
+            return Reply.of(400, appendError(body,
+                    why == null ? "could not start recording to " + file : why));
         }
         return Reply.of(0, ScreenStream.report());
     }

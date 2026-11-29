@@ -148,13 +148,15 @@ public final class ScreenStream extends Service {
     public static final String STATUS_FILE = "screenstream.txt";
 
     private static final String TAG = "ScreenStream";
-    /** Three frames in flight at the largest size this phone can produce. */
-    private static final int POOL = 3;
+    /** Three frames in flight plus the one kept as the next recording's seed. */
+    private static final int POOL = 4;
     /** How long one frame may take to reach a consumer before it is cut off. */
     private static final long WRITE_DEADLINE_MS = 2000;
     /** Sample grid for "did the screen change": a caret is far bigger than this. */
     private static final int CHANGE_STEP = 8;
     private static final int HEADER_BYTES = 4 + 2 + 2 + 4 * 4 + 8 * 2;
+    /** How long record waits for the capture thread to publish its first seed. */
+    private static final long SEED_WAIT_MS = 1000;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -163,7 +165,15 @@ public final class ScreenStream extends Service {
     private volatile Recorder streamEncoder;
     private volatile EncodedStream encoded;
     private volatile boolean recordingFinalizing;
-    private volatile long lastRecordedFrames, lastRecordedMs, lastRecordedFromNs;
+    private volatile long lastRecordedFrames, lastRecordedMs, lastRecordedBaseUs;
+    /** Why the last record attempt was refused, and a stable name for it. */
+    private volatile String recordFailure, recordFailureReason;
+    /**
+     * The newest changed frame, kept so a recording started on a still screen has
+     * something to encode. Its holder keeps the pixels out of the pool until the
+     * next change or the capture ends.
+     */
+    private volatile Frame seed;
     private ImageReader reader;
     private HandlerThread thread;
     private ServerSocketChannel server;
@@ -190,6 +200,7 @@ public final class ScreenStream extends Service {
     /** True when a dialog was refused or is still waiting, not a hard failure. */
     private static volatile boolean grantPending;
     private long previousSignature;
+    private boolean haveSignature;
     private long looked, changed, skipped, sent;
     private long lastStatus;
 
@@ -332,6 +343,18 @@ public final class ScreenStream extends Service {
         return lastFailure;
     }
 
+    /** Why the last record attempt was refused, or null if it started. */
+    static String recordFailure() {
+        ScreenStream stream = self;
+        return stream == null ? null : stream.recordFailure;
+    }
+
+    /** A stable name for the refusal, e.g. {@code no_composited_frame}. */
+    static String recordFailureReason() {
+        ScreenStream stream = self;
+        return stream == null ? null : stream.recordFailureReason;
+    }
+
     /** Clears a previous start's failure before a new one is asked for. */
     static void clearStartFailure() {
         lastFailure = null;
@@ -427,6 +450,7 @@ public final class ScreenStream extends Service {
         out.append("recorded_frames=0\n");
         out.append("recorded_ms=0\n");
         out.append("recording_from_ns=0\n");
+        out.append("recording_from_ns_state=").append(RecordingReport.STATE_NONE).append('\n');
         out.append("encoded_port=-\n");
         out.append("encoded_clients=0\n");
         out.append("encoded_frames=0\n");
@@ -455,11 +479,41 @@ public final class ScreenStream extends Service {
     }
 
     private synchronized boolean startRecording(File file) {
+        recordFailure = null;
+        recordFailureReason = null;
         if (!live || recorder != null) {
             return false;
         }
+        // A still screen produces no frame after record, so the newest composited
+        // one is the seed. Without it there is nothing honest to promise: the
+        // muxer would never start and the reply would name an empty file. A start
+        // can return as soon as it has seen an image while the capture thread is
+        // still copying it, so give that copy a moment to land.
+        long deadline = SystemClock.elapsedRealtime() + SEED_WAIT_MS;
+        while (seed == null && live && SystemClock.elapsedRealtime() < deadline) {
+            try {
+                wait(50);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        Frame first = seed;
+        if (first == null) {
+            recordFailureReason = "no_composited_frame";
+            recordFailure = "no composited frame yet; the screen has not changed";
+            return false;
+        }
+        boolean existed = file.exists();
+        Recorder started = null;
         try {
-            recorder = Recorder.start(file, width, height);
+            started = Recorder.start(file, width, height);
+            first.holders.incrementAndGet();
+            if (!started.offer(first)) {
+                first.release();
+                throw new IOException("the encoder refused the first frame");
+            }
+            recorder = started;
             // One encoder for both consumers: a viewer that was watching the live
             // encoder moves to the recording's, so the picture and the file stay the
             // same capture instead of two encodings of it.
@@ -475,6 +529,16 @@ public final class ScreenStream extends Service {
             Log.i(TAG, "recording to " + file);
             return true;
         } catch (IOException | RuntimeException failed) {
+            recorder = null;
+            if (started != null) {
+                started.stop();
+            }
+            if (!existed) {
+                // Do not leave a zero-byte file where a caller might find it.
+                file.delete();
+            }
+            recordFailureReason = "encoder_failed";
+            recordFailure = "could not start recording to " + file + ": " + failed;
             Log.w(TAG, "could not start recording", failed);
             return false;
         }
@@ -505,7 +569,7 @@ public final class ScreenStream extends Service {
         recordingFinalizing = true;
         lastRecordedFrames = ending.frames();
         lastRecordedMs = ending.milliseconds();
-        lastRecordedFromNs = Math.max(0, ending.startedAtUs()) * 1000;
+        lastRecordedBaseUs = ending.startedAtUs();
         if (ending.file() != null) {
             lastFinishedRecording = ending.file();
         }
@@ -518,6 +582,10 @@ public final class ScreenStream extends Service {
             ending.stop();
             lastRecordedFrames = ending.frames();
             lastRecordedMs = ending.milliseconds();
+            // The seed may be encoded only during stop() when the screen has been
+            // still since record; take the base again so the final reply can be
+            // numeric rather than the unknown it was while the queue was pending.
+            lastRecordedBaseUs = ending.startedAtUs();
             if (ending.failure() != null) {
                 Log.w(TAG, "recording ended with: " + ending.failure());
             }
@@ -604,6 +672,9 @@ public final class ScreenStream extends Service {
                        int requestedEncodedPort) {
         scale = Math.max(1, requestedScale);
         frameNumber = 0;
+        haveSignature = false;
+        previousSignature = 0;
+        replaceSeed(null);
         lastFailure = null;
         port = requestedPort;
         encodedPort = requestedEncodedPort;
@@ -729,20 +800,18 @@ public final class ScreenStream extends Service {
             int pixelStride = plane.getPixelStride();
             ByteBuffer buffer = plane.getBuffer();
             long signature = signature(buffer, stride, pixelStride);
-            if (signature == previousSignature) {
+            if (haveSignature && signature == previousSignature) {
                 return;
             }
+            haveSignature = true;
             previousSignature = signature;
             changed++;
             // Numbered whether or not anyone is attached: a frame number is the
             // count of changes since the capture began, not since it was watched.
             long number = ++frameNumber;
-            if (clients.isEmpty() && taps.isEmpty() && recorder == null
-                    && streamEncoder == null) {
-                // Nobody is watching: the screen still changes, but copying 18 MB
-                // of pixels into a pool nobody will read is not worth it.
-                return;
-            }
+            // Copy even with no consumer: this frame is also the seed a recording
+            // started on a still screen will encode. One holder in the seed keeps
+            // it out of the pool until the next change.
             byte[] pixels = take(stride * height);
             if (pixels == null) {
                 skipped++;
@@ -750,7 +819,15 @@ public final class ScreenStream extends Service {
             }
             buffer.rewind();
             buffer.get(pixels, 0, Math.min(pixels.length, buffer.remaining()));
-            fanOut(new Frame(pixels, width, height, stride, number, image.getTimestamp()));
+            Frame frame = new Frame(pixels, width, height, stride, number,
+                    image.getTimestamp());
+            replaceSeed(frame);
+            if (clients.isEmpty() && taps.isEmpty() && recorder == null
+                    && streamEncoder == null) {
+                // Nobody else is watching; the seed keeps this frame alive.
+                return;
+            }
+            fanOut(frame);
         } catch (RuntimeException failed) {
             Log.w(TAG, "could not read a frame", failed);
         } finally {
@@ -820,6 +897,26 @@ public final class ScreenStream extends Service {
         if (frame.holders.get() == 0) {
             giveBack(frame);
         }
+    }
+
+    /**
+     * Makes {@code frame} the seed for the next recording and lets the old one go.
+     *
+     * <p>The seed holds one reference, so the pixels stay valid after fan-out and
+     * while the screen is still. The next changed frame replaces it; handing it to
+     * a recorder adds another holder, so replacing the seed cannot free a frame the
+     * encoder is still reading.
+     */
+    private synchronized void replaceSeed(Frame frame) {
+        Frame previous = seed;
+        if (frame != null) {
+            frame.holders.incrementAndGet();
+        }
+        seed = frame;
+        if (previous != null) {
+            previous.release();
+        }
+        notifyAll();
     }
 
     private static synchronized byte[] take(int size) {
@@ -1065,19 +1162,13 @@ public final class ScreenStream extends Service {
         out.append("clients=").append(clients.size()).append('\n');
         out.append("taps=").append(taps.size()).append('\n');
         Recorder running = recorder;
-        out.append("recording=")
-                .append(running == null ? "-" : running.file().getAbsolutePath()).append('\n');
-        out.append("recorded_frames=")
-                .append(running == null ? lastRecordedFrames : running.frames()).append('\n');
-        out.append("recorded_ms=")
-                .append(running == null ? lastRecordedMs : running.milliseconds()).append('\n');
-        // What the file's zero is on the stream's clock: a frame's ts_ns minus this
-        // is where its picture is in the recording. The stream numbers its frames
-        // from the start of the capture, the file from its own first frame - and
-        // drops the ones the encoder was too busy for - so the numbers differ.
-        out.append("recording_from_ns=")
-                .append(running == null ? lastRecordedFromNs
-                        : Math.max(0, running.startedAtUs()) * 1000).append('\n');
+        boolean recording = running != null;
+        RecordingReport.append(out,
+                recording ? running.file().getAbsolutePath() : null,
+                recording ? running.frames() : lastRecordedFrames,
+                recording ? running.milliseconds() : lastRecordedMs,
+                recording ? running.startedAtUs() : lastRecordedBaseUs,
+                recording, lastFinishedRecording != null);
         // The encoded stream: the same frames as H.264 on a second port, for a
         // viewer that would rather not receive raw RGBA. The encoder is named so a
         // reader can tell the hardware component from a software one.
@@ -1164,6 +1255,7 @@ public final class ScreenStream extends Service {
         if (thread != null) {
             thread.quitSafely();
         }
+        replaceSeed(null);
         if (server != null) {
             try {
                 server.close();
