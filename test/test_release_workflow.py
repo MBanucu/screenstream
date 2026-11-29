@@ -318,13 +318,35 @@ class ReleaseAssetTests(unittest.TestCase):
         self.assertIn("out/*-bundle.zip", body)
         self.assertIn("retention-days: 90", body)
 
+    def test_a_replay_that_builds_no_bundle_does_not_fail(self):
+        body = job_body("maven-central")
+        start = body.index("name: maven-bundles")
+        chunk = body[start:body.index("- name:", start)]
+        self.assertIn("if-no-files-found: warn", chunk,
+                      "an already-published replay exits before building a bundle")
+
     def test_the_aars_and_client_distribution_are_kept(self):
         maven = job_body("maven-central")
         self.assertIn("name: maven-artifacts", maven)
         self.assertIn("android-control-surface/build/m2repo", maven)
+        self.assertIn("path: release-assets/", maven)
         pypi = job_body("pypi")
         self.assertIn("name: client-dist", pypi)
         self.assertIn("dist/*", pypi)
+
+    def test_the_maven_artifact_upload_is_flat(self):
+        body = job_body("maven-central")
+        self.assertIn("release-assets", body)
+        self.assertNotIn("path: |\n            build/m2repo", body)
+        self.assertIn('for suffix in .aar .pom .module -sources.jar -javadoc.jar',
+                      body)
+        self.assertIn("expected 10 release files", body)
+
+    def test_a_backfill_fetches_published_files_that_were_not_rebuilt(self):
+        body = job_body("maven-central")
+        self.assertIn("already-published", body)
+        self.assertIn("fetching $name from Central", body)
+        self.assertIn("https://repo1.maven.org/maven2/io/github/mbanucu", body)
 
     def test_the_assets_job_attaches_both_aars_the_client_and_the_sbom(self):
         body = job_body("assets")
@@ -332,8 +354,20 @@ class ReleaseAssetTests(unittest.TestCase):
         self.assertIn("name: client-dist", body)
         self.assertIn('gh release download "$TAG"', body)
         self.assertIn("tools/sbom.py", body)
-        self.assertIn('gh release upload "$TAG" assets/* --clobber', body)
+        self.assertIn('gh release upload "$TAG" "${files[@]}" --clobber', body)
         self.assertIn('screenstream-$VERSION-checksums.txt', body)
+
+    def test_the_assets_job_rejects_restored_subdirectories(self):
+        body = job_body("assets")
+        flat = body.index("The downloaded assets are flat")
+        sbom = body.index("tools/sbom.py")
+        attest = body.index("actions/attest-build-provenance@v2")
+        upload = body.index('gh release upload "$TAG" "${files[@]}" --clobber')
+        self.assertLess(flat, sbom)
+        self.assertLess(flat, attest)
+        self.assertLess(flat, upload)
+        self.assertIn("find assets -maxdepth 1 -type f", body)
+        self.assertNotIn('gh release upload "$TAG" assets/*', body)
 
     def test_provenance_is_attested_for_the_apk_aars_and_wheel(self):
         body = job_body("assets")

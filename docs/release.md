@@ -133,8 +133,13 @@ The ordering is deliberate, and it is the cross-stage policy:
   wheel, so `gh attestation verify <file> --repo MBanucu/screenstream` ties a
   download to this workflow. The SBOM is a component inventory with per-file
   SHA-256, not a transitive dependency graph: Central's and PyPI's signatures
-  remain the library-level authority. The signed Maven bundles are kept as the
-  `maven-bundles` workflow artifact for 90 days, which is the audit window.
+  remain the library-level authority. The Maven files are staged in one flat
+  directory before upload, because `upload-artifact` otherwise restores the two
+  `build/m2repo` paths as subdirectories and the release page would get folders
+  instead of files; on a backfill where Central already has the version, those
+  files are fetched from Central rather than rebuilt. The signed Maven bundles
+  are kept as the `maven-bundles` workflow artifact for 90 days, which is the
+  audit window; a replay that builds nothing has none to keep.
 - **Verify before publication.** A failed stage leaves the draft unpublished
   and names the stage that stopped. Nothing user-visible exists until the last
   job succeeds. `verify` is a fetch-back, not a re-read of the build directory:
