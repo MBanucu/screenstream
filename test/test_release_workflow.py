@@ -380,5 +380,104 @@ class ReleaseAssetTests(unittest.TestCase):
         self.assertIn("checksum", doc)
 
 
+class VerifyOnlyDispatchTests(unittest.TestCase):
+    """target=verify exercises every gate and uploads nothing (issue #70)."""
+
+    def test_the_dispatch_offers_a_verify_target_without_a_tag(self):
+        text = workflow()
+        self.assertIn("          - verify\n", text)
+        self.assertIn("(empty for target=verify)", text)
+        self.assertIn("required: false", text)
+        self.assertNotIn("        description: 'Existing tag to backfill, for example v0.3.0'\n        required: true", text)
+
+    def test_verify_builds_both_libraries_the_apk_and_the_client(self):
+        body = job_body("verify-only")
+        self.assertIn(":assembleRelease :android-control-surface:assembleRelease", body)
+        self.assertIn("python3 -m build client", body)
+        self.assertIn("screenstream-$VERSION.apk", body)
+        self.assertIn("screenstream-stream screenstream-fmp4 screenstream-ui", body)
+
+    def test_verify_runs_the_signer_provider_and_emulator_gates(self):
+        body = job_body("verify-only")
+        self.assertIn("apksigner verify --print-certs", body)
+        self.assertIn("release/keystore.sha256", body)
+        self.assertIn("aapt2 dump badging", body)
+        self.assertIn("aapt2 dump xmltree", body)
+        self.assertIn("ControlProvider", body)
+        self.assertIn("reactivecircus/android-emulator-runner@v2", body)
+        self.assertIn("ci/release-emulator-e2e.sh", body)
+
+    def test_verify_also_updates_over_the_previous_release(self):
+        body = job_body("verify-only")
+        self.assertIn("gh release list --exclude-drafts", body)
+        self.assertIn("PREVIOUS_APK", body)
+        self.assertIn('[ "$tag" = "v$VERSION" ] && continue', body)
+
+    def test_verify_uploads_nothing_anywhere(self):
+        body = job_body("verify-only")
+        for command in ("gh release create", "gh release upload", "gh release edit",
+                        "gh release delete", "publish.sh", "gh-action-pypi-publish",
+                        "upload-artifact"):
+            self.assertNotIn(command, body)
+        # Reading a published release to test the update path is not an upload.
+        self.assertIn("gh release download", body)
+        self.assertIn("gh release list", body)
+        self.assertIn("nothing uploaded", body)
+
+    def test_a_verify_dispatch_does_not_open_a_draft(self):
+        prepare = job_body("prepare")
+        self.assertIn("inputs.target == 'verify' && github.sha", prepare)
+        draft = step_body("Create the release as a draft")
+        self.assertIn("if: ${{ inputs.target != 'verify' }}", draft)
+        resolved = step_body("Resolve the tag")
+        self.assertIn('if [ "$TARGET" = "verify" ]', resolved)
+        self.assertIn('tag=""', resolved)
+        self.assertIn("nothing is uploaded or published", resolved)
+
+    def test_publication_jobs_skip_a_verify_dispatch(self):
+        text = workflow()
+        for job in ("maven-central", "pypi", "apk", "assets", "publish-release"):
+            body = job_body(job)
+            self.assertIn("github.event_name == 'push'", body,
+                          "%s must only run for a tag push or a backfill" % job)
+        self.assertIn("inputs.target == 'verify'", job_body("verify-only"))
+
+    def test_a_prerelease_flag_stops_before_publishing(self):
+        body = job_body("prepare")
+        self.assertIn("--json isPrerelease", body)
+        self.assertIn("marked prerelease", body)
+        self.assertIn("publishes stable versions only", body)
+        text = workflow()
+        self.assertLess(text.index("--json isPrerelease"), text.index("  maven-central:\n"))
+
+    def test_the_runbook_covers_every_stage_and_the_registry_limits(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        for phrase in (
+            "## When a stage fails",
+            "Resume a Maven-only failure",
+            "Resume a PyPI-only failure",
+            "Remove a draft and abandon a version",
+            "Yank on PyPI, nothing on Central",
+            "Mark a release broken",
+            "Maven Central is immutable",
+            "gh release delete v0.4.0 --yes",
+            "screenstream-client==0.4.0",
+            "target=verify",
+            "### Prereleases",
+            "is marked prerelease",
+        ):
+            self.assertIn(phrase, doc)
+
+    def test_the_runbook_is_reachable_from_the_failure_message(self):
+        prepare = job_body("prepare")
+        self.assertIn("docs/release.md#when-a-stage-fails", prepare)
+
+    def test_the_docs_define_the_prerelease_policy(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("A stable version must never reach Central or PyPI", doc)
+        self.assertIn("v0.4.0-rc1", doc)
+        self.assertIn("no path through this pipeline", doc)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,11 +30,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to backfill, for example v0.3.0'
-        required: true
+        description: 'Existing tag to backfill, for example v0.3.0 (empty for target=verify)'
+        required: false
         type: string
-      # A dispatch is a backfill: it runs the same gates but never creates a
-      # release event of its own.
+      # A dispatch is a backfill or a dry run: it runs the same gates but never
+      # creates a release event of its own.
       target:
         description: 'Which stages to run'
         required: true
@@ -45,6 +45,7 @@ on:
           - maven
           - pypi
           - apk
+          - verify
 
 permissions:
   contents: read
@@ -76,31 +77,49 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'push' && github.ref || format('refs/tags/{0}', inputs.tag) }}
+          ref: ${{ github.event_name == 'push' && github.ref || (inputs.target == 'verify' && github.sha || format('refs/tags/{0}', inputs.tag)) }}
           # The provenance checks walk history; a shallow checkout cannot.
           fetch-depth: 0
 
       - name: Resolve the tag
         id: identity
+        env:
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          tag="${TAG}"
-          case "$tag" in
-            v[0-9]*) ;;
-            *) echo "::error::$tag is not a version tag such as v0.4.0"; exit 1 ;;
-          esac
-          version="${tag#v}"
-          case "$version" in
-            *[!0-9.]*|*..*|.*|*.) echo "::error::$tag is not major.minor.patch"; exit 1 ;;
-          esac
+          if [ "$TARGET" = "verify" ]; then
+            # A dry run builds the sources at the dispatched commit; it has no
+            # tag and must never create or touch a release.
+            version=$(python3 tools/versions.py projectVersion)
+            tag=""
+            echo "verify-only run for $version: nothing is uploaded or published"
+          else
+            tag="${TAG}"
+            if [ -z "$tag" ]; then
+              echo "::error::target=$TARGET needs a tag, for example v0.3.0"
+              echo "Use target=verify for a no-upload run from main."
+              exit 1
+            fi
+            case "$tag" in
+              v[0-9]*) ;;
+              *) echo "::error::$tag is not a version tag such as v0.4.0"; exit 1 ;;
+            esac
+            version="${tag#v}"
+            case "$version" in
+              *[!0-9.]*|*..*|.*|*.) echo "::error::$tag is not major.minor.patch"; exit 1 ;;
+            esac
+            echo "releasing $tag"
+          fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           echo "version=$version" >>"$GITHUB_OUTPUT"
-          echo "releasing $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "$version" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # A version is permanent on both registries, so the tag has to be the
       # deliberate, annotated tag on main, not a lightweight label or a branch
-      # that happens to carry matching version strings.
+      # that happens to carry matching version strings. A verify-only dispatch
+      # has no tag; it still has to come from main or a release tag below.
       - name: The tag is annotated and on main
+        if: ${{ inputs.target != 'verify' }}
         run: |
           set -euo pipefail
           tag="${{ steps.identity.outputs.tag }}"
@@ -137,6 +156,7 @@ jobs:
       # predated the control surface. The commit must already have passed the
       # host build and the emulator capture gate before a release can use it.
       - name: The tagged commit is green
+        if: ${{ inputs.target != 'verify' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -167,13 +187,15 @@ jobs:
           if [ "$version" != "$catalog" ] || [ "$version" != "$declared" ]; then
             echo "::error::tag $version, libs.versions.toml $catalog, client $declared"
             echo "The AAR, the APK and the client are one version: bump all three with the tag."
+            echo "See docs/release.md#when-a-stage-fails for how to resume or abandon this release."
             exit 1
           fi
-          echo "publishing $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "releasing $version" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Draft first: the release page exists while the assets are still being
       # made, and nothing user-visible appears until the last job publishes it.
       - name: Create the release as a draft
+        if: ${{ inputs.target != 'verify' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -189,7 +211,245 @@ jobs:
               --notes "Release $version. This draft is published only after every asset is attached and verified."
             echo "created draft release $tag"
           fi
+          # Prereleases are a documentation/notes concept here, not a second
+          # publication path: a stable version marked pre-release must never
+          # reach Central or PyPI by accident.
+          prerelease=$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)
+          if [ "$prerelease" = "true" ]; then
+            echo "::error::$tag is marked prerelease; this pipeline publishes stable versions only"
+            echo "Nothing was uploaded. See docs/release.md#prereleases for the policy."
+            exit 1
+          fi
           echo "release=$tag" >>"$GITHUB_STEP_SUMMARY"
+
+  # A dry run: build both libraries, the APK, the wheel and sdist, run the
+  # manifest/signer gates, the client install and the emulator capture gate, and
+  # upload nothing. This is how the workflow is exercised without spending a
+  # version number on Central or PyPI.
+  verify-only:
+    name: verify only, upload nothing
+    needs: prepare
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'verify' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      EMULATOR_OUT: ${{ github.workspace }}/out/emulator-verify
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: A verify run comes from main or a release tag
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *)
+              echo "::error::target=verify must run from main or a v* tag, not $GITHUB_REF"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          manager=$(command -v sdkmanager || echo "$sdk/cmdline-tools/latest/bin/sdkmanager")
+          api=$(python3 tools/versions.py compileSdk)
+          build_tools=$(python3 tools/versions.py buildTools)
+          yes | "$manager" --licenses >/dev/null 2>&1 || true
+          "$manager" "platforms;android-$api" "build-tools;$build_tools" >/dev/null
+          echo "ANDROID_HOME=$sdk" >>"$GITHUB_ENV"
+          echo "PATH=$sdk/build-tools/$build_tools:$PATH" >>"$GITHUB_ENV"
+
+      - name: The release signing secrets are present
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          missing=()
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::missing release secrets: ${missing[*]}"
+            echo "A verify run still signs the APK, because the signer gate is one of the checks."
+            exit 1
+          fi
+
+      - name: The release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          [ -s "$RUNNER_TEMP/release.jks" ] || { echo "::error::the keystore decoded to nothing"; exit 1; }
+
+      - name: Build both libraries
+        run: |
+          set -euo pipefail
+          bash build.sh
+          ./gradlew --no-daemon :assembleRelease :android-control-surface:assembleRelease
+          ls -l out/*.aar
+
+      - name: Build and install the client
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --upgrade build
+          python3 -m build client --outdir dist
+          python3 -m pip install --no-deps -e client
+          venv="$RUNNER_TEMP/verify-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/pip" install --quiet --no-deps dist/screenstream_client-*.whl
+          for command in screenstream-stream screenstream-fmp4 screenstream-ui; do
+            "$venv/bin/$command" --help >/dev/null
+            echo "$command --help: ok"
+          done
+
+      - name: Build and sign the APK
+        env:
+          KEYSTORE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          IFS=. read -r major minor patch <<<"$VERSION"
+          version_code=$((major * 10000 + minor * 100 + patch))
+          VERSION="$VERSION" VERSION_CODE="$version_code" bash build.sh apk
+          cp out/screenstream-app.apk "out/screenstream-$VERSION.apk"
+          ( cd out && sha256sum "screenstream-$VERSION.apk" \
+              > "screenstream-$VERSION.apk.sha256" )
+          echo "RELEASE_APK=$GITHUB_WORKSPACE/out/screenstream-$VERSION.apk" >>"$GITHUB_ENV"
+
+      - name: The verify-only APK signer and version
+        run: |
+          set -euo pipefail
+          apk="out/screenstream-$VERSION.apk"
+
+          expected_signer=$(tr -d '[:space:]' < release/keystore.sha256)
+          signer=$(apksigner verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr 'A-F' 'a-f')
+          if [ "$signer" != "$expected_signer" ]; then
+            echo "::error::the verify APK signer is ${signer:-none}, expected $expected_signer"
+            exit 1
+          fi
+
+          badging=$(aapt2 dump badging "$apk")
+          name=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          code=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          IFS=. read -r major minor patch <<<"$VERSION"
+          [ "$name" = "$VERSION" ] || { echo "::error::versionName $name is not $VERSION"; exit 1; }
+          [ "$code" = "$((major * 10000 + minor * 100 + patch))" ] \
+            || { echo "::error::versionCode $code is not the formula's"; exit 1; }
+          echo "APK signer $signer, versionName $name, versionCode $code" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The verify-only APK declares the control provider
+        run: |
+          set -euo pipefail
+          apk="out/screenstream-$VERSION.apk"
+          dump=$(aapt2 dump xmltree "$apk" --file AndroidManifest.xml)
+          if ! printf '%s\n' "$dump" | grep -qF "io.github.mbanucu.screenstream.control" \
+              || ! printf '%s\n' "$dump" | grep -qF "io.github.mbanucu.screenstream.ControlProvider"; then
+            echo "::error::the verify APK does not declare the control provider"
+            exit 1
+          fi
+
+      # The real gate proves an in-place update, so the dry run does too: use
+      # the newest published release that is not this same version.
+      - name: Download the previous published APK for the update gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          found=""
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            [ "$tag" = "v$VERSION" ] && continue
+            rm -rf out/previous
+            mkdir -p out/previous
+            if gh release download "$tag" --dir out/previous --clobber \
+                --pattern 'screenstream-*.apk' 2>/dev/null; then
+              apk=$(find out/previous -name 'screenstream-*.apk' -print -quit)
+              if [ -n "$apk" ]; then
+                found=$tag
+                echo "PREVIOUS_APK=$GITHUB_WORKSPACE/$apk" >>"$GITHUB_ENV"
+                break
+              fi
+            fi
+          done < <(gh release list --exclude-drafts --limit 20 \
+            --json tagName --jq '.[].tagName')
+          if [ -n "$found" ]; then
+            echo "previous release: $found" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::no older published APK; the dry run checks a fresh install only"
+          fi
+
+      - name: ffprobe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffprobe -version | head -1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot the AVD and gate the built APK
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          AVD_NAME: screenstream-api35
+          DISPLAY_WIDTH: '1440'
+          DISPLAY_HEIGHT: '3200'
+          DISPLAY_DENSITY: '560'
+          CAPTURE_SCALE: '2'
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: 3072M
+          avd-name: screenstream-api35
+          emulator-boot-timeout: 600
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-snapshot -gpu swiftshader_indirect -noaudio
+            -no-boot-anim -camera-back none -camera-front none
+          pre-emulator-launch-script: bash ci/emulator-display-profile.sh
+          script: bash ci/release-emulator-e2e.sh
+
+      - name: Print what was built and what passed
+        run: |
+          set -euo pipefail
+          {
+            echo "### verify-only run: nothing uploaded"
+            echo "Built:"
+            find out dist -maxdepth 1 -type f \( -name '*.aar' -o -name '*.apk' \
+              -o -name '*.whl' -o -name '*.tar.gz' \) -printf '- %p\n' | sort
+            echo
+            echo "Passed: both library builds, the client install and all three"
+            echo "console scripts, the APK signer/version/provider gates, and the"
+            echo "API 35 capture gate (streaming, one frame, MP4 read by ffprobe)."
+            echo "No release, registry or release asset was touched."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   maven-central:
     name: publish to Maven Central
