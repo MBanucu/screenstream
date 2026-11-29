@@ -606,8 +606,56 @@ pixel per frame at 30 fps), a keyframe every two seconds. Over a busy two-minute
 `STREAM=1 VIDEO=1 samples/e2e.sh` run the compositor offered 1248 changed frames
 and the file kept 390 of them (137 s, 2.8 frames a second): readable, and choppy
 the way a busy screen at native size is. The conversion is where the time goes,
-so a half-size recording is the obvious lever - a quarter of the pixels - though
-it is not measured yet.
+so half size — a quarter of the pixels, through the compositor's own `scale=2` —
+is the lever. It is not a small improvement.
+
+On the XPLORE 2 (1440x3200, Android 15), a `scale=2` (720x1600) run with the
+notification shade toggled for 12 s of 24.8 s kept 77 frames (3.1 fps overall) in
+3.98 MB (1.28 Mbps); between changes the frame intervals were 15-300 ms (median
+99 ms, with 16 ms bursts), while a still screen still left 2-3 s gaps. The same
+phone at native size, in one 9.34 s recording, kept 23 frames (2.46 fps) in
+293 KB (0.25 Mbps) with intervals of 0.19-0.51 s. `screenrecord` from the same
+phone is the reference the current e2e uses: 419.7 s, 8537 frames (20.3 fps),
+59.9 MB (1.14 Mbps).
+
+| capture | run | frames | size | notes |
+|---|---|---|---|---|
+| native 1440x3200 | 9.34 s | 23 (2.46 fps) | 293 KB, 0.25 Mbps | one existing recording; intervals 0.19-0.51 s |
+| `scale=2`, 720x1600 | 24.8 s (12 s of shade toggles) | 77 (3.1 fps overall) | 3.98 MB, 1.28 Mbps | during changes the intervals were 15-300 ms (median 99 ms, 16 ms bursts); 2-3 s gaps while still |
+| `screenrecord` (current e2e) | 419.7 s | 8537 (20.3 fps) | 59.9 MB, 1.14 Mbps | same phone, reference for the comparison |
+
+The method: one phone, the XPLORE 2 at 1440x3200 on Android 15, started with
+`--scale 2`; the shade toggled for the middle of the run; `ffprobe` on the pulled
+MP4 for the frame count, duration and PTS. These are **single runs, not a
+benchmark**: they say which lever matters, not what a particular run will get.
+
+```bash
+# On the phone: a half-size run with the shade toggled for 12 s.
+python3 client/control.py start --port 0 --encoded-port 0 --scale 2
+python3 client/control.py record
+for i in $(seq 6); do
+    adb shell cmd statusbar expand-notifications; sleep 1
+    adb shell cmd statusbar collapse; sleep 1
+done
+python3 client/control.py recording
+adb pull "/sdcard/Android/data/io.github.mbanucu.screenstream.app/files/recordings/." out/recordings/
+
+# On the host: frames, duration and size; add frame=pts_time for the intervals.
+ffprobe -v error -select_streams v:0 -count_frames \
+    -show_entries stream=nb_read_frames,width,height:format=duration,size \
+    -of default=nw=1 out/recordings/<name>.mp4
+```
+
+So `scale=2` is what keeps the recorder near the screen's changes at half
+resolution — down to 16 ms between frames while the screen is repainting — and it
+is the setting to use for a harness that needs frames near an event. The caveats
+are separate. A still screen still has multi-second gaps: the still-screen fix
+([#27](https://github.com/MBanucu/screenstream/issues/27), merged) seeds the
+first frame so the MP4 is never empty, but does not make a still screen produce
+frames. And the recording is a plain MP4 finalised by `recording`/`stop`, so a
+killed run leaves an unplayable file until the crash-safety issue
+([#28](https://github.com/MBanucu/screenstream/issues/28), open) writes a
+fragmented one.
 
 ## Watching it live: the encoded stream
 
