@@ -35,6 +35,7 @@ Issues = "https://github.com/MBanucu/screenstream/issues"
 [project.scripts]
 screenstream-stream = "screenstream_client.cli:stream_main"
 screenstream-fmp4 = "screenstream_client.cli:fmp4_main"
+screenstream-ui = "screenstream_client.cli:ui_main"
 
 [tool.setuptools]
 packages = ["screenstream_client"]

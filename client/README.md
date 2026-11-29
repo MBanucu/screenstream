@@ -18,6 +18,7 @@ The commands keep the flags of the scripts they replace, so an existing
 ```bash
 screenstream-stream --port 7200 --seconds 5 --frames-dir out/stream
 screenstream-fmp4 --seconds 10 --out out/live.mp4
+screenstream-ui --port 7102 --count 1          # one accessibility snapshot
 ```
 
 As a library:

@@ -10,16 +10,42 @@ a device, so a test can build frames in memory or connect over an adb forward:
         print(frame.number, frame.timestamp_ns, frame.size)
 
 The command-line clients are thin wrappers over the same functions:
-``screenstream-stream`` reads the raw frames and ``screenstream-fmp4`` saves
-the encoded stream as a fragmented MP4.
+``screenstream-stream`` reads the raw frames, ``screenstream-fmp4`` saves the
+encoded stream as a fragmented MP4, and ``screenstream-ui`` follows the
+accessibility snapshots and events. :class:`UiStream` is the UI half:
 
-Protocol compatibility is a major-version rule: this client speaks 2.x, and a
-stream that announces another major version is refused with a sentence instead
-of being read as if the fields still meant what they did. Protocol 1 (magic
-``RAW1``) is still accepted for apps installed before the version existed.
+    from screenstream_client import UiStream, Snapshot
+
+    with UiStream("127.0.0.1", 7102) as ui:
+        snapshot = next(message for message in ui
+                        if isinstance(message, Snapshot))
+
+Protocol compatibility is a major-version rule for both ports: this client
+speaks pixel 2.x and UI 1.x, and another major is refused with a sentence
+instead of being read as if the fields still meant what they did. Pixel
+protocol 1 (magic ``RAW1``) is still accepted for apps installed before the
+version existed.
 """
 
 from .fmp4 import BASE_UUID, Box, base_ns, boxes, read_fmp4
+from .ui import (
+    FORMAT_EVENT_JSON,
+    FORMAT_JSON,
+    FORMAT_TEXT,
+    FORMAT_XML,
+    HEADER_BYTES,
+    MAGIC as UI_MAGIC,
+    Event,
+    Snapshot,
+    TruncatedFrame,
+    UiConnectionClosed,
+    UiConnectionError,
+    UiError,
+    UiNode,
+    UiProtocolError,
+    UiStream,
+    VERSION as UI_VERSION,
+)
 from .wire import (
     BYTES_PER_PIXEL,
     HEADER,
@@ -47,8 +73,24 @@ __all__ = [
     "Box",
     "Connection",
     "ConnectionClosed",
+    "Event",
+    "FORMAT_EVENT_JSON",
+    "FORMAT_JSON",
+    "FORMAT_TEXT",
+    "FORMAT_XML",
     "Frame",
     "HEADER",
+    "HEADER_BYTES",
+    "Snapshot",
+    "TruncatedFrame",
+    "UI_MAGIC",
+    "UI_VERSION",
+    "UiConnectionClosed",
+    "UiConnectionError",
+    "UiError",
+    "UiNode",
+    "UiProtocolError",
+    "UiStream",
     "LEGACY_HEADER",
     "LEGACY_MAGIC",
     "MAGIC",
