@@ -103,7 +103,8 @@ are attached while it is a draft, and the last job flips it to published:
 | `pypi` | builds and uploads the client with trusted publishing | a wheel and sdist on PyPI |
 | `apk` | builds, signs and identity-checks the APK, attaches it and its `sha256` to the draft | a draft asset |
 | `emulator` | downloads that asset, installs it fresh and over the previous release, then runs the capture/frame/MP4 gate on the API 35 AVD | an install, update and playback proof |
-| `verify` | reads everything back: Maven metadata/artifacts and the POM dependency, the PyPI client in a clean venv, and the downloaded APK's checksum, signer and badging | a go/no-go for publication |
+| `assets` | collects both AARs with sources/javadoc, the client wheel and sdist, writes one checksum file and an SBOM, and attests build provenance | the complete release page |
+| `verify` | reads everything back: Maven metadata/artifacts and the POM dependency, the PyPI client in a clean venv, and every attached asset against the combined checksum | a go/no-go for publication |
 | `publish-release` | `gh release edit --draft=false` | the public release |
 
 The ordering is deliberate, and it is the cross-stage policy:
@@ -123,6 +124,15 @@ The ordering is deliberate, and it is the cross-stage policy:
   `emulator-e2e.yml`, with a software AVC encoder and SwiftShader: it proves the
   install, update, protocol and container paths, not the phone's encoder or
   120 Hz panel.
+- **One page for all three surfaces.** The `assets` job attaches both AARs with
+  sources and javadoc, the client wheel and sdist, the APK, one
+  `screenstream-<version>-checksums.txt` covering them and a CycloneDX SBOM. It
+  also runs `actions/attest-build-provenance` for the APK, both AARs and the
+  wheel, so `gh attestation verify <file> --repo MBanucu/screenstream` ties a
+  download to this workflow. The SBOM is a component inventory with per-file
+  SHA-256, not a transitive dependency graph: Central's and PyPI's signatures
+  remain the library-level authority. The signed Maven bundles are kept as the
+  `maven-bundles` workflow artifact for 90 days, which is the audit window.
 - **Verify before publication.** A failed stage leaves the draft unpublished
   and names the stage that stopped. Nothing user-visible exists until the last
   job succeeds. `verify` is a fetch-back, not a re-read of the build directory:
@@ -287,16 +297,22 @@ both archives:
    published release, then proves `state=stopped`, `state=streaming`, one client
    frame and an `ffprobe`-readable MP4. A missing provider, a refused update or
    an empty MP4 fails the release before anything is published.
-8. **Verify, then publish**: `verify` resolves both Maven coordinates and the
+8. **Attach everything**: the `assets` job puts both AARs (with sources and
+   javadoc), the client wheel and sdist, the APK, one
+   `screenstream-<version>-checksums.txt` and a CycloneDX SBOM on the draft,
+   attests the APK, AARs and wheel with `actions/attest-build-provenance`, and
+   keeps the signed Maven bundles for 90 days. `gh attestation verify <file>
+   --repo MBanucu/screenstream` checks a download.
+9. **Verify, then publish**: `verify` resolves both Maven coordinates and the
    POM's dependency version, installs the published client from PyPI and runs its
-   three scripts, and downloads the APK to re-check its sha256, signer and
-   badging. Only when it succeeds does `publish-release` flip the draft to
-   published. A failure at any stage names the stage and leaves the draft
-   unpublished.
-9. **Re-running is safe**: an already-published Maven version prints
-   `deployment: already-published` and uploads nothing, and the APK attach uses
-   `--clobber`, so retrying a half of the release does not fail on what already
-   succeeded.
+   three scripts, downloads the APK to re-check its sha256, signer and badging,
+   and verifies every attached asset against the combined checksum. Only when it
+   succeeds does `publish-release` flip the draft to published. A failure at any
+   stage names the stage and leaves the draft unpublished.
+10. **Re-running is safe**: an already-published Maven version prints
+    `deployment: already-published` and uploads nothing, and the APK attach uses
+    `--clobber`, so retrying a half of the release does not fail on what already
+    succeeded.
 
 Before the first release, the outside-the-repository setup is: the verified
 `io.github.mbanucu` namespace, the signing key on a keyserver, the portal user

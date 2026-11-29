@@ -11,7 +11,11 @@ This test reads the workflow as text, like ``test_apk_gate.py``: no YAML parser,
 no Gradle and no network.
 """
 
+import json
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -291,7 +295,7 @@ class ReleasedApkEmulatorTests(unittest.TestCase):
 
     def test_publication_waits_for_the_emulator(self):
         body = job_body("verify")
-        self.assertIn("needs: [prepare, apk, emulator]", body)
+        self.assertIn("needs: [prepare, apk, emulator, assets]", body)
         self.assertIn("needs.emulator.result == 'success'", body)
 
     def test_the_docs_name_the_emulator_gate_and_its_limits(self):
@@ -300,6 +304,80 @@ class ReleasedApkEmulatorTests(unittest.TestCase):
         self.assertIn("API 35", doc)
         self.assertIn("software AVC encoder", doc)
         self.assertIn("previous release", doc)
+
+
+SBOM_SCRIPT = ROOT / "tools" / "sbom.py"
+
+
+class ReleaseAssetTests(unittest.TestCase):
+    """Every artifact, one checksum file and provenance (issue #69)."""
+
+    def test_the_signed_bundles_are_kept_for_the_audit_window(self):
+        body = job_body("maven-central")
+        self.assertIn("name: maven-bundles", body)
+        self.assertIn("out/*-bundle.zip", body)
+        self.assertIn("retention-days: 90", body)
+
+    def test_the_aars_and_client_distribution_are_kept(self):
+        maven = job_body("maven-central")
+        self.assertIn("name: maven-artifacts", maven)
+        self.assertIn("android-control-surface/build/m2repo", maven)
+        pypi = job_body("pypi")
+        self.assertIn("name: client-dist", pypi)
+        self.assertIn("dist/*", pypi)
+
+    def test_the_assets_job_attaches_both_aars_the_client_and_the_sbom(self):
+        body = job_body("assets")
+        self.assertIn("name: maven-artifacts", body)
+        self.assertIn("name: client-dist", body)
+        self.assertIn('gh release download "$TAG"', body)
+        self.assertIn("tools/sbom.py", body)
+        self.assertIn('gh release upload "$TAG" assets/* --clobber', body)
+        self.assertIn('screenstream-$VERSION-checksums.txt', body)
+
+    def test_provenance_is_attested_for_the_apk_aars_and_wheel(self):
+        body = job_body("assets")
+        self.assertIn("actions/attest-build-provenance@v2", body)
+        self.assertIn("id-token: write", body)
+        self.assertIn("attestations: write", body)
+        for pattern in (".apk", "screenstream-${{ needs.prepare.outputs.version }}.aar",
+                        "android-control-surface-${{ needs.prepare.outputs.version }}.aar",
+                        "screenstream_client-*.whl"):
+            self.assertIn(pattern, body)
+
+    def test_verify_checks_one_checksum_file_for_every_asset(self):
+        body = step_body("Every attached asset matches the combined checksum")
+        self.assertIn('gh release download "$tag"', body)
+        self.assertIn('sha256sum -c "screenstream-$version-checksums.txt"', body)
+
+    def test_the_sbom_lists_each_file_with_its_sha256(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files = []
+            for name in ("screenstream-9.9.9.apk", "screenstream-9.9.9.aar",
+                         "screenstream_client-9.9.9-py3-none-any.whl"):
+                path = Path(directory) / name
+                path.write_bytes(name.encode())
+                files.append(str(path))
+            output = Path(directory) / "sbom.json"
+            done = subprocess.run(
+                [sys.executable, str(SBOM_SCRIPT), "9.9.9", str(output), *files],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, done.returncode, done.stderr)
+            bom = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual("CycloneDX", bom["bomFormat"])
+        self.assertEqual(3, len(bom["components"]))
+        purls = {component["purl"] for component in bom["components"]}
+        self.assertTrue(any(purl.startswith("pkg:maven/") for purl in purls))
+        self.assertTrue(any(purl.startswith("pkg:pypi/") for purl in purls))
+        for component in bom["components"]:
+            self.assertEqual("SHA-256", component["hashes"][0]["alg"])
+
+    def test_the_docs_list_the_assets_and_provenance(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("assets", doc)
+        self.assertIn("SBOM", doc)
+        self.assertIn("attestation", doc)
+        self.assertIn("checksum", doc)
 
 
 if __name__ == "__main__":
