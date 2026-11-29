@@ -4,9 +4,36 @@ This is the on-device counterpart to `.github/workflows/ci.yml`: what a fresh
 checkout needs on Termux, how the Gradle build is kept reproducible, and which
 warnings come from AGP rather than from this repository.
 
-`build.sh` remains the no-network, no-Gradle build. This page is about
+`build.sh` remains the no-network, no-Gradle build, and it is now a thin wrapper
+over the shared [termux-apkbuild](https://github.com/MBanucu/termux-apkbuild)
+tool, vendored under `third_party/termux-apkbuild`. This page is about
 `build.gradle.kts`, which adds module metadata, `publishToMavenLocal` and an IDE
 project.
+
+## The Gradle-free build is a pinned tool
+
+The aapt2/javac/d8/package/sign pipeline lives in termux-apkbuild, pinned at the
+version in `third_party/termux-apkbuild/VERSION`. `build.sh` keeps only what is
+this repository's: the version catalog, which artifact depends on which, and the
+app's three source roots.
+
+```bash
+third_party/termux-apkbuild/bin/apkbuild version   # termux-apkbuild 1.1.0
+( cd third_party/termux-apkbuild && sha256sum -c SHA256SUMS )
+bash build.sh
+```
+
+To update the tool, check out the tag, then vendor over this copy:
+
+```bash
+git -C ../termux-apkbuild checkout v1.1.0
+../termux-apkbuild/bin/apkbuild-vendor third_party/termux-apkbuild
+bash build.sh                                     # the AAR and APK must be unchanged in shape
+```
+
+`test/test_apkbuild.py` fails if the vendored files stop matching `VERSION` and
+`SHA256SUMS`, if a build step grows back into `build.sh`, or if CI starts
+building before it checks the pin.
 
 ## What was verified here
 
@@ -128,8 +155,8 @@ registered; the `termux` job in `ci.yml` is skipped until then.
 | key | used by |
 |---|---|
 | `agp` | the `android-library` plugin alias |
-| `compileSdk`, `minSdk`, `buildTools` | Gradle, `build.sh`, all CI workflows |
-| `java` | Gradle compile options, `javac` and `javadoc` in `build.sh` |
+| `compileSdk`, `minSdk`, `buildTools` | Gradle, `build.sh` (through termux-apkbuild), all CI workflows |
+| `java` | Gradle compile options, `--release` for the tool's javac and javadoc |
 | `projectVersion` | Gradle, `build.sh`, `publish.sh`; must match `client/pyproject.toml` |
 
 `tools/versions.py` reads the file without Gradle or Python 3.11's `tomllib`, so
