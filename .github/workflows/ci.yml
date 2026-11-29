@@ -65,7 +65,14 @@ jobs:
           "$manager" "platforms;android-$api" "build-tools;$build_tools" >/dev/null
           echo "ANDROID_HOME=$sdk" >>"$GITHUB_ENV"
 
-      # The scripted build, unchanged from the phone: javac, d8, zip, javadoc.
+      # The scripted build is the shared tool, vendored at a tag: the checksums
+      # are what make "the same tool" true rather than "a tool copied once".
+      - name: the vendored build tool is the pinned release
+        run: |
+          set -euo pipefail
+          ( cd third_party/termux-apkbuild && sha256sum -c SHA256SUMS )
+          third_party/termux-apkbuild/bin/apkbuild version
+
       - name: build.sh
         run: bash build.sh
 
