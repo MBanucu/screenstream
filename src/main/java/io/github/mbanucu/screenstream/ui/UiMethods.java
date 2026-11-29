@@ -519,8 +519,8 @@ public final class UiMethods {
      *
      * <p>The script is parsed before anything is dispatched, so a typo at step 7
      * does not leave steps 1-6 done. The reply always carries the result code
-     * and, when a step stopped the run, that instruction and the snapshot
-     * revision at the failure.
+     * and, when a step stopped the run or the parser rejected an instruction,
+     * that instruction and the snapshot revision at the failure.
      */
     private Reply sequence(Args extras) {
         String script = extras.string("script");
@@ -547,6 +547,9 @@ public final class UiMethods {
         UiSequence sequence;
         try {
             sequence = UiSequence.parse(script);
+        } catch (UiSequence.Refusal refused) {
+            return outcome(UiOutcome.refused(refused.step, refused.steps,
+                    refused.instruction, Reply.oneLine(refused.getMessage())));
         } catch (IllegalArgumentException refused) {
             return outcome(UiOutcome.refused(Reply.oneLine(refused.getMessage())));
         }
