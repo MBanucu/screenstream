@@ -291,6 +291,21 @@ class ShellPreflightTests(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertIn("attached emulator-5554", done.stdout)
 
+    def test_an_unknown_argument_is_refused(self):
+        done = run_script(["--not-a-mode"])
+        self.assertEqual(2, done.returncode)
+        self.assertIn("unknown argument", done.stderr)
+
+    def test_apk_needs_a_path(self):
+        done = run_script(["--apk"])
+        self.assertEqual(2, done.returncode)
+        self.assertIn("--apk needs a path", done.stderr)
+
+    def test_previous_apk_needs_a_path(self):
+        done = run_script(["--previous-apk"])
+        self.assertEqual(2, done.returncode)
+        self.assertIn("--previous-apk needs a path", done.stderr)
+
 
 class DisplayProfileScriptTests(unittest.TestCase):
     def test_the_profile_is_written_before_boot(self):

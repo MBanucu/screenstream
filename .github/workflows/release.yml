@@ -619,12 +619,156 @@ jobs:
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
 
+  # The asset users download has to install, update over the previous release,
+  # answer the control provider and produce a readable MP4 on a real Android
+  # runtime. This is the same AVD as emulator-e2e.yml; the x86_64 software AVC
+  # encoder is not the phone's encoder or panel, and the job says so.
+  emulator:
+    name: released APK emulator gate
+    needs: [prepare, apk]
+    if: ${{ !cancelled() && needs.apk.result == 'success' }}
+    runs-on: ubuntu-24.04
+    # x86_64 API 35 with a software AVC encoder and SwiftShader: not the phone's
+    # encoder or 120 Hz panel, but the install, update and protocol paths.
+    timeout-minutes: 30
+    permissions:
+      # Downloading a draft asset needs the same write access gh release view
+      # does; the job uploads nothing.
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      EMULATOR_OUT: ${{ github.workspace }}/out/emulator-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # ffprobe is what proves the finalised MP4, not a screenshot.
+      - name: ffprobe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffprobe -version | head -1
+
+      # The KVM rule the emulator action needs on GitHub's Linux runners.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # The emulator action installs its own SDK pieces later, but the update
+      # gate also reads aapt2/apksigner from the project's build-tools.
+      - name: Android SDK
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          manager=$(command -v sdkmanager || echo "$sdk/cmdline-tools/latest/bin/sdkmanager")
+          build_tools=$(python3 tools/versions.py buildTools)
+          yes | "$manager" --licenses >/dev/null 2>&1 || true
+          "$manager" "build-tools;$build_tools" >/dev/null
+          echo "ANDROID_HOME=$sdk" >>"$GITHUB_ENV"
+          echo "PATH=$sdk/build-tools/$build_tools:$PATH" >>"$GITHUB_ENV"
+
+      # The smoke test reads frames with the distribution a consumer installs,
+      # not a second copy of the wire parser.
+      - name: Install the Python client
+        run: python3 -m pip install --no-deps -e client
+
+      - name: Download the draft APK and verify its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/release
+          gh release download "$TAG" --dir out/release --clobber \
+            --pattern "screenstream-$VERSION.apk*"
+          ( cd out/release && sha256sum -c "screenstream-$VERSION.apk.sha256" )
+          echo "RELEASE_APK=$GITHUB_WORKSPACE/out/release/screenstream-$VERSION.apk" \
+            >>"$GITHUB_ENV"
+
+      # The update proof needs the last published release that actually has an
+      # APK. A release with no asset is skipped rather than guessed at.
+      - name: Download the previous release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          found=""
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            [ "$tag" = "$TAG" ] && continue
+            rm -rf out/release/previous
+            mkdir -p out/release/previous
+            if gh release download "$tag" --dir out/release/previous --clobber \
+                --pattern 'screenstream-*.apk' 2>/dev/null; then
+              apk=$(find out/release/previous -name 'screenstream-*.apk' -print -quit)
+              if [ -n "$apk" ]; then
+                found=$tag
+                echo "PREVIOUS_APK=$GITHUB_WORKSPACE/$apk" >>"$GITHUB_ENV"
+                break
+              fi
+            fi
+          done < <(gh release list --exclude-drafts --limit 20 \
+            --json tagName --jq '.[].tagName')
+          if [ -n "$found" ]; then
+            echo "previous release: $found" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::no published release with an APK to update over; running the fresh-install gate only"
+            echo "no previous APK was available" >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Boot the AVD and gate the released APK
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          AVD_NAME: screenstream-api35
+          DISPLAY_WIDTH: '1440'
+          DISPLAY_HEIGHT: '3200'
+          DISPLAY_DENSITY: '560'
+          CAPTURE_SCALE: '2'
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          cores: 2
+          ram-size: 3072M
+          avd-name: screenstream-api35
+          emulator-boot-timeout: 600
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-snapshot -gpu swiftshader_indirect -noaudio
+            -no-boot-anim -camera-back none -camera-front none
+          pre-emulator-launch-script: bash ci/emulator-display-profile.sh
+          script: bash ci/release-emulator-e2e.sh
+
+      # A missing emulator, a refused install-over or a zero-frame run must
+      # fail, and what it failed on has to be inspectable.
+      - name: Upload the emulator artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-release-${{ github.run_id }}
+          path: out/emulator-release/
+          if-no-files-found: warn
+          retention-days: 7
+
   # A green upload only proves the upload was accepted. This stage reads the
   # draft back before anything is published; it grows with the fetch-back issue.
   verify:
     name: verify the draft
-    needs: [prepare, apk]
-    if: ${{ !cancelled() && needs.apk.result == 'success' }}
+    needs: [prepare, apk, emulator]
+    if: ${{ !cancelled() && needs.apk.result == 'success' && needs.emulator.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
