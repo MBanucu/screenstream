@@ -478,7 +478,10 @@ both archives:
    for `PUBLISHED`, then the same for `screenstream`, with `GRADLE_PUBLISH=1` so
    the bundle carries the Gradle `.module` beside the POM (six files per
    artifact). It needs the three required Maven secrets; without them the run
-   stops at the check instead of uploading.
+   stops at the check instead of uploading. The layout build runs under
+   `gradle/actions/setup-gradle`'s cache, and a repository `429`/`503` is
+   retried three times before anything is uploaded, so a registry limit costs a
+   retry rather than a release attempt.
 6. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.

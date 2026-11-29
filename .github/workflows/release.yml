@@ -267,6 +267,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # 0.4.0's release resolved AGP 9.5.2's tree on a cold runner and died on
+      # a repository 429. Keep the Gradle home between runs; a tag run only
+      # reads the default branch's cache, because a tag's own cache is never
+      # reused by a later branch build.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref_type == 'tag' }}
+
       - name: Android SDK
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -477,6 +485,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      # 0.4.0's release resolved AGP 9.5.2's tree on a cold runner and died on
+      # a repository 429. Keep the Gradle home between runs; a tag run only
+      # reads the default branch's cache, because a tag's own cache is never
+      # reused by a later branch build.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
       - name: Android SDK
         run: |
