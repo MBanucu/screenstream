@@ -120,6 +120,14 @@ lost key means no future release can update an install, only replace it.
 that integer, and the app had none. A tag that is not `major.minor.patch`, or
 whose minor or patch is past 99, fails the job instead of inventing a code.
 
+Before the APK is attached, the job also proves its identity: `apksigner verify
+--print-certs` must print the certificate SHA-256 pinned in
+[`release/keystore.sha256`](../release/keystore.sha256), `aapt2 dump badging`
+must report the tag's `versionName` and the formula's `versionCode`, and that
+code must be greater than every published release's. A wrong keystore secret, a
+build that ignored `VERSION`, or a tag that would order as a downgrade fails
+before anything is attached, even with `--clobber`.
+
 Before the APK is attached, the job parses the built manifest with `aapt2` and
 fails unless it declares the control provider at
 `io.github.mbanucu.screenstream.control` with the `ControlProvider` class in its
@@ -131,6 +139,23 @@ debug key; `KEYSTORE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `VERSION_CODE` are
 what the release job passes to sign with the real one. The first release-signed
 APK cannot install over an install from `build.sh` — uninstall once, then updates
 work.
+
+### Rotating the signing key
+
+The release certificate is pinned in `release/keystore.sha256`, and the workflow
+refuses an APK signed by anything else. Rotation is therefore a deliberate
+change, not an emergency override:
+
+1. Generate the new keystore as above and replace the three `RELEASE_*`
+   secrets.
+2. Update `release/keystore.sha256` in the same pull request, with the rotation
+   date and the reason in the commit message. The diff is the record of the old
+   certificate.
+3. **The old key can no longer update installs.** Android treats a different
+   signer as a different app: every user must uninstall the old build once and
+   install the new APK fresh. There is no in-place upgrade path. Say so in the
+   release notes, and keep the old keystore archived (not in the repository) in
+   case an old version must be inspected.
 
 ## Release checklist
 
