@@ -57,7 +57,8 @@ self-hosted Termux job (repository variable `TERMUX_RUNNER=true`) and
 `tools/termux-build.sh` for the phone itself. `.github/workflows/release.yml`
 publishes a release. Its Maven job runs `publish.sh` itself, once for
 `android-control-surface` and then for `screenstream` (the dependency has to
-exist first), rather than a second publishing path, given the secrets
+exist first), rather than a second publishing path, with `GRADLE_PUBLISH=1` so
+both bundles carry the Gradle `.module`, given the secrets
 `SIGNING_KEY`, `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD`
 (`SIGNING_PASSWORD` is optional and absent for the unprotected release key). They
 are in this repository's Actions secrets, so a release run publishes instead of
@@ -65,9 +66,9 @@ stopping at the check. Its PyPI job publishes the client with trusted publishing
 described in [client.md](client.md).
 
 What Gradle adds is what a publication wants rather than what a build needs:
-module metadata (`.module`, which is how a Gradle consumer resolves the AAR without
-an explicit `@aar` — 0.1.0 has none, which is why that coordinate needs one, and
-0.2.0 was published from this build to have it), `publishToMavenLocal` for testing
+module metadata (`.module`, which carries the variants a Gradle consumer selects
+between — 0.1.0 has none, and 0.2.0 was published from this build to have it),
+`publishToMavenLocal` for testing
 a consumer, and a project an IDE or JitPack can open. It costs the first run about five minutes in
 downloads; `build.sh` remains the path with no downloads at all. Two things it
 needs on this device are already in place: `android.aapt2FromMavenOverride` in
@@ -146,8 +147,10 @@ both archives:
    release workflow strips the leading `v`, so `v0.2.0` and `0.2.0` are the same
    version.
 3. **The Maven job runs first**: `publish.sh` for `android-control-surface`, waits
-   for `PUBLISHED`, then the same for `screenstream`. It needs the three required
-   Maven secrets; without them the run stops at the check instead of uploading.
+   for `PUBLISHED`, then the same for `screenstream`, with `GRADLE_PUBLISH=1` so
+   the bundle carries the Gradle `.module` beside the POM (six files per
+   artifact). It needs the three required Maven secrets; without them the run
+   stops at the check instead of uploading.
 4. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.
