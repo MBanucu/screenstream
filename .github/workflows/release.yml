@@ -475,8 +475,8 @@ jobs:
     needs: prepare
     if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'maven' }}
     runs-on: ubuntu-24.04
-    # The portal wait is bounded at 900 s inside publish.sh; the build and the
-    # signing are not, so the job gets a ceiling of its own.
+    # The combined portal wait is bounded at 1800 s inside publish.sh; the build
+    # and the signing are not, so the job gets a ceiling of its own.
     timeout-minutes: 60
     # The signing key and the portal token live on this environment, so only a
     # job that runs the release workflow on the release ref can read them.
@@ -580,37 +580,71 @@ jobs:
           version=${VERSION#v}
           export VERSION="$version"
 
-          publish_one() {
+          # --upload prints the deployment it created, or `already-published`
+          # when Central has that version: a re-run must not fail on the half
+          # of the release that already succeeded.
+          report() {
             artifact=$1
-            # --upload prints the deployment it created, or `already-published`
-            # when Central has that version: a re-run must not fail on the half
-            # of the release that already succeeded.
-            deployment=$(ARTIFACT="$artifact" bash publish.sh --upload \
-              | sed -n 's/^deployment: //p')
-            case "$deployment" in
-              already-published)
-                echo "$artifact $version is already published; nothing to upload"
-                return 0
-                ;;
-              '')
-                echo "::error::no deployment id for $artifact"
-                exit 1
-                ;;
-            esac
-            echo "$artifact deployment $deployment"
-            # --wait releases a VALIDATED deployment and returns only once it is
-            # PUBLISHED, so the ordering below is publication order, not just
-            # submission order.
-            bash publish.sh --wait "$deployment"
+            deployment=$2
+            if [ -z "$deployment" ]; then
+              echo "::error::no deployment id for $artifact"
+              exit 1
+            fi
+            if [ "$deployment" = already-published ]; then
+              echo "$artifact $version is already published; nothing to upload"
+            else
+              echo "$artifact deployment $deployment"
+            fi
           }
 
-          # The control surface is screenstream's dependency: publish it first and
-          # wait for it, so a screenstream POM never names a version Central does
-          # not have yet.
-          publish_one android-control-surface
-          publish_one screenstream
+          # Both uploads happen before either deployment is watched. Central
+          # syncs each deployment independently, so one --wait over both ids
+          # costs the slower deployment instead of the sum of two waits, about
+          # 7½ minutes per release (issue #93). The cost is that screenstream's
+          # POM can name a control-surface version that is not resolvable yet
+          # for up to the shorter wait; docs/release.md records why that is
+          # accepted.
+          control=$(ARTIFACT=android-control-surface bash publish.sh --upload \
+            | sed -n 's/^deployment: //p')
+          report android-control-surface "$control"
+          screen=$(ARTIFACT=screenstream bash publish.sh --upload \
+            | sed -n 's/^deployment: //p')
+          report screenstream "$screen"
+
+          pending=()
+          [ "$control" = already-published ] || pending+=("$control")
+          [ "$screen" = already-published ] || pending+=("$screen")
+
           {
             echo "### screenstream $version"
+            if [ "$control" = already-published ]; then
+              echo "- android-control-surface: already published, no wait"
+            else
+              echo "- android-control-surface: deployment \`$control\`"
+            fi
+            if [ "$screen" = already-published ]; then
+              echo "- screenstream: already published, no wait"
+            else
+              echo "- screenstream: deployment \`$screen\`"
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+          total=0
+          if [ "${#pending[@]}" -eq 0 ]; then
+            echo "both artifacts are already published; skipping the wait"
+            echo "- both artifacts were already published; no wait was needed" \
+              >>"$GITHUB_STEP_SUMMARY"
+          else
+            started=$SECONDS
+            # One loop releases every VALIDATED deployment and returns when all
+            # are PUBLISHED. tee puts the per-deployment "PUBLISHED after Ns"
+            # lines on the run summary; pipefail keeps a failed wait fatal.
+            bash publish.sh --wait "${pending[@]}" 2>&1 \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            total=$((SECONDS - started))
+          fi
+          {
+            echo "- total wait: ${total}s for ${#pending[@]} deployment(s) in one loop"
             echo "Both artifacts are PUBLISHED on Maven Central, or already were."
           } >>"$GITHUB_STEP_SUMMARY"
 

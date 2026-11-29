@@ -11,13 +11,14 @@
 #                                       # or "deployment: already-published"
 #   bash publish.sh --status <id>       # how did deployment <id> go?
 #   bash publish.sh --publish <id>      # release a validated, USER_MANAGED deployment
-#   bash publish.sh --wait <id>         # ... and block until it is PUBLISHED
+#   bash publish.sh --wait <id>...      # ... and block until every one is PUBLISHED
 #   VERSION=0.2.0 PGP_KEY=0xABCD bash publish.sh
 #   (VERSION defaults to gradle/libs.versions.toml's projectVersion.)
 #
-# The control surface is screenstream's dependency, so on Central it has to be
-# published first: a screenstream POM that names a version Central does not have
-# is not resolvable by a consumer.
+# The control surface is screenstream's dependency. A release uploads both and
+# watches both in one --wait loop: screenstream's POM can name a control-surface
+# version that Central does not resolve yet for up to the shorter wait, which the
+# release runbook accepts (verify already retries the same CDN lag).
 #
 # Environment:
 #   ARTIFACT           screenstream (default) or android-control-surface
@@ -97,7 +98,18 @@ EOF
 }
 
 if [ "$action" = --status ] || [ "$action" = --publish ] || [ "$action" = --wait ]; then
-    id=${2:?deployment id}
+    if [ "$action" = --wait ]; then
+        # One or more ids: a release watches both deployments in one loop, so it
+        # costs the slower one instead of the sum of two waits (issue #93).
+        shift
+        ids=("$@")
+        if [ "${#ids[@]}" -lt 1 ]; then
+            echo "usage: bash $0 --wait <id> [<id>...]" >&2
+            exit 2
+        fi
+    else
+        id=${2:?deployment id}
+    fi
     read_credentials || {
         echo "no token: set CENTRAL_USERNAME/CENTRAL_PASSWORD, or add a server" >&2
         echo "named 'central' to $settings" >&2
@@ -108,14 +120,16 @@ if [ "$action" = --status ] || [ "$action" = --publish ] || [ "$action" = --wait
     # A USER_MANAGED deployment that reached VALIDATED waits for exactly this:
     # a POST to the deployment itself. 204 means it is now PUBLISHING.
     release() {
+        local target=$1
         curl --fail --silent --show-error -X POST -H "Authorization: Bearer $auth" \
-            "$portal/api/v1/publisher/deployment/$id"
+            "$portal/api/v1/publisher/deployment/$target"
     }
 
     # /publisher/status answers 500 for deployments it has, so read the list:
     # the deployment's own GET is for the portal's UI, not for this question.
     # The program comes from -c, not stdin: stdin is the JSON being parsed.
     status() {
+        local want=$1
         local listed
         listed=$(curl --fail --silent --show-error -H "Authorization: Bearer $auth" \
             "$portal/api/v1/publisher/deployments")
@@ -131,16 +145,16 @@ for item in items:
         break
 else:
     sys.exit('no deployment ' + want)
-" "$id"
+" "$want"
     }
 
     if [ "$action" = --publish ]; then
-        release
+        release "$id"
         echo "deployment $id is publishing"
         exit 0
     fi
     if [ "$action" = --status ]; then
-        status
+        status "$id"
         exit 0
     fi
 
@@ -148,7 +162,9 @@ else:
     # re-run whose version already is PUBLISHED must report that instead of
     # spinning until the timeout. So every state has an answer: release a
     # VALIDATED deployment (the same POST --publish makes), keep polling the
-    # transient ones, and stop on the two that are final.
+    # transient ones, and stop on the two that are final. With more than one id
+    # every id is polled each turn and the loop ends only when all are PUBLISHED,
+    # so two uploads cost the slower deployment, not their sum (issue #93).
     # 1800 s is at least twice the worst wait ever observed: screenstream took
     # 566.1 s in the 0.4.0 release. Nearly all of that is Central syncing a
     # VALIDATED deployment to PUBLISHED, which is the slowest part of the portal
@@ -156,33 +172,69 @@ else:
     # release that is publishing correctly. A 5 s interval makes each state
     # change cost one poll instead of a fixed 15 s, while a whole wait is still
     # only a few dozen requests.
+    count=${#ids[@]}
+    # Parallel arrays rather than a map: this script also runs on macOS's bash
+    # 3.2 and on Termux, where associative arrays are not available.
+    states=()
+    index=0
+    while [ "$index" -lt "$count" ]; do
+        states[$index]=UNKNOWN
+        index=$((index + 1))
+    done
     started=$SECONDS
     wait_for=${WAIT_TIMEOUT:-1800}
     delay=${WAIT_INTERVAL:-5}
     while :; do
-        state=$(status | python3 -c \
-            'import json, sys; print(json.load(sys.stdin)["deploymentState"])')
-        case "$state" in
-            PUBLISHED)
-                echo "deployment $id is PUBLISHED"
-                exit 0
-                ;;
-            FAILED)
-                echo "deployment $id FAILED validation; nothing was published" >&2
-                exit 1
-                ;;
-            VALIDATED)
-                echo "deployment $id is VALIDATED; releasing it"
-                release
-                ;;
-            *)
-                echo "deployment $id: $state"
-                ;;
-        esac
+        index=0
+        remaining=0
+        while [ "$index" -lt "$count" ]; do
+            id=${ids[$index]}
+            previous=${states[$index]}
+            fields=$(status "$id" | python3 -c '
+import json, sys
+item = json.load(sys.stdin)
+print((item.get("deploymentState") or "UNKNOWN"),
+      (item.get("deploymentName") or "-"))
+')
+            state=${fields%% *}
+            name=${fields#* }
+            states[$index]=$state
+            case "$state" in
+                PUBLISHED)
+                    if [ "$previous" != PUBLISHED ]; then
+                        echo "deployment $id is PUBLISHED after $((SECONDS - started))s ($name)"
+                    fi
+                    ;;
+                FAILED)
+                    echo "deployment $id FAILED validation; nothing was published: $name" >&2
+                    exit 1
+                    ;;
+                VALIDATED)
+                    echo "deployment $id is VALIDATED; releasing it"
+                    release "$id"
+                    ;;
+                *)
+                    echo "deployment $id: $state"
+                    ;;
+            esac
+            [ "$state" = PUBLISHED ] || remaining=$((remaining + 1))
+            index=$((index + 1))
+        done
+        if [ "$remaining" -eq 0 ]; then
+            exit 0
+        fi
         if [ $((SECONDS - started)) -ge "$wait_for" ]; then
-            echo "deployment $id is still $state after $((SECONDS - started))s" >&2
+            index=0
+            while [ "$index" -lt "$count" ]; do
+                id=${ids[$index]}
+                state=${states[$index]}
+                if [ "$state" != PUBLISHED ]; then
+                    echo "deployment $id is still $state after $((SECONDS - started))s" >&2
+                    echo "check it with: bash $0 --status $id" >&2
+                fi
+                index=$((index + 1))
+            done
             echo "it may still be publishing; this is not a failed release" >&2
-            echo "check it with: bash $0 --status $id" >&2
             exit 1
         fi
         sleep "$delay"

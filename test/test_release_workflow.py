@@ -4,8 +4,10 @@
 0.3.0 went out from ``build.sh``'s layout, which has no ``.module``, while
 0.2.0 was published from the Gradle layout to carry it (issue #72). The release
 workflow must set ``GRADLE_PUBLISH=1`` so a Gradle consumer gets the module
-metadata again, and the control surface must still be published first: the root
-POM names it, so Central must already have it.
+metadata again. Both artifacts are uploaded first and their deployments are then
+watched in one wait loop (issue #93): the control surface is still uploaded
+before screenstream, but the job no longer spends two full propagation waits in
+sequence.
 
 This test reads the workflow as text, like ``test_apk_gate.py``: no YAML parser,
 no Gradle and no network.
@@ -47,17 +49,30 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('GRADLE_PUBLISH: "1"', body,
                       "the Maven bundle must be the six-file Gradle layout with .module")
 
-    def test_control_surface_is_published_before_screenstream(self):
+    def test_both_uploads_precede_one_combined_wait(self):
         body = step_body(PUBLISH_STEP)
-        dependency = body.index("publish_one android-control-surface")
-        root = body.index("publish_one screenstream")
+        dependency = body.index(
+            "ARTIFACT=android-control-surface bash publish.sh --upload")
+        root = body.index("ARTIFACT=screenstream bash publish.sh --upload")
+        wait = body.index("bash publish.sh --wait")
         self.assertLess(dependency, root,
-                        "Central needs android-control-surface before screenstream's POM names it")
+                        "the control surface is still uploaded first")
+        self.assertLess(root, wait,
+                        "both uploads must precede the combined wait")
+        # Nothing waits between the uploads: the deployments are watched together.
+        self.assertNotIn("--wait", body[dependency:root])
+        self.assertEqual(1, body.count("bash publish.sh --wait"),
+                         "one wait loop covers both deployments")
 
-    def test_a_publication_waits_for_published_before_the_next(self):
+    def test_the_combined_wait_handles_every_deployment(self):
         body = step_body(PUBLISH_STEP)
-        self.assertIn("bash publish.sh --wait", body)
+        self.assertIn("pending=()", body)
+        self.assertIn('pending+=("$control")', body)
+        self.assertIn('pending+=("$screen")', body)
+        self.assertIn('"${pending[@]}"', body)
         self.assertIn("already-published", body)
+        self.assertIn("both artifacts are already published; skipping the wait",
+                      body)
 
     def test_docs_name_the_gradle_layout(self):
         for page in (RELEASE_DOC, LIBRARY_DOC):
@@ -646,6 +661,95 @@ class MavenWaitBudgetTests(unittest.TestCase):
 
 
 GRADLE_JOBS = ("verify-only", "maven-central")
+
+
+class ParallelMavenWaitTests(unittest.TestCase):
+    """Both deployments are released and watched in one wait (issue #93).
+
+    0.4.0 spent 443.8 s waiting for the control surface and then 566.1 s waiting
+    for screenstream. Central syncs the two independent deployments in parallel
+    on its side, so one loop over both ids costs the slower one, about 7½
+    minutes less per release. These are text checks on ``publish.sh``, the
+    workflow and the runbook; nothing here talks to the portal.
+    """
+
+    def test_wait_accepts_one_or_more_ids(self):
+        script = publish_script()
+        self.assertIn("bash publish.sh --wait <id>...", script)
+        self.assertIn("bash $0 --wait <id> [<id>...]", script)
+        self.assertIn('shift\n        ids=("$@")', script)
+        self.assertIn("count=${#ids[@]}", script)
+        self.assertNotIn("declare -A", script,
+                         "macOS bash 3.2 and Termux have no associative arrays")
+
+    def test_the_loop_reads_and_releases_every_id(self):
+        script = publish_script()
+        loop = script[script.index("count=${#ids[@]}"):]
+        self.assertIn('while [ "$index" -lt "$count" ]', loop)
+        self.assertIn("id=${ids[$index]}", loop)
+        self.assertIn('status "$id"', loop)
+        self.assertIn('release "$id"', loop)
+        self.assertIn('[ "$state" = PUBLISHED ] || remaining=', loop)
+        self.assertIn('if [ "$remaining" -eq 0 ]', loop)
+
+    def test_a_failed_or_timed_out_deployment_names_itself(self):
+        script = publish_script()
+        self.assertIn(
+            "deployment $id FAILED validation; nothing was published: $name",
+            script, "a failure on either deployment must name id and artifact")
+        start = script.index('if [ $((SECONDS - started)) -ge "$wait_for" ]')
+        block = script[start:script.index("\n        fi", start)]
+        self.assertIn("is still $state", block)
+        self.assertIn("--status $id", block)
+        self.assertIn("may still be publishing", block)
+        self.assertIn("not a failed release", block)
+        self.assertNotIn("FAILED", block)
+
+    def test_published_reports_its_own_elapsed_time(self):
+        script = publish_script()
+        self.assertIn(
+            'echo "deployment $id is PUBLISHED after '
+            '$((SECONDS - started))s ($name)"', script)
+        self.assertIn('if [ "$previous" != PUBLISHED ]', script,
+                      "a re-run must print the line once, not on every poll")
+
+    def test_the_workflow_uploads_both_and_then_waits_once(self):
+        body = step_body(PUBLISH_STEP)
+        dependency = body.index(
+            "ARTIFACT=android-control-surface bash publish.sh --upload")
+        root = body.index("ARTIFACT=screenstream bash publish.sh --upload")
+        wait = body.index("bash publish.sh --wait")
+        self.assertLess(dependency, wait)
+        self.assertLess(root, wait)
+        self.assertNotIn("--wait", body[dependency:root],
+                         "no wait between the two uploads")
+        self.assertEqual(1, body.count("bash publish.sh --wait"),
+                         "one wait loop covers both deployments")
+
+    def test_the_summary_shows_both_waits_and_the_total(self):
+        body = step_body(PUBLISH_STEP)
+        self.assertIn('tee -a "$GITHUB_STEP_SUMMARY"', body,
+                      "the per-deployment PUBLISHED lines go on the summary")
+        self.assertIn("total=$((SECONDS - started))", body)
+        self.assertIn("total wait:", body)
+        self.assertIn("${total}s", body)
+        # Both ids are named before the wait, so each teed per-id line maps back
+        # to an artifact.
+        self.assertIn("deployment \\`$control\\`", body)
+        self.assertIn("deployment \\`$screen\\`", body)
+
+    def test_the_runbook_names_the_window_and_why_it_is_accepted(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        for phrase in (
+            "### The Maven dependency window",
+            "For the shorter of the two waits",
+            "about 7 minutes",
+            "retries a 404 for five minutes",
+            "one release transaction",
+            "cost 7½ minutes on every release",
+            "names the deployment id and artifact",
+        ):
+            self.assertIn(phrase, doc, phrase)
 
 
 class GradleDependencyCacheTests(unittest.TestCase):
