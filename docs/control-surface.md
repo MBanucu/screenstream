@@ -114,12 +114,25 @@ carry `state=failed` plus `why=` instead.
 
 | type | value |
 |---|---|
+| `b` | boolean (`true`/`false`) |
 | `s` | string |
 | `i` | int |
 | `l` | long |
 | `f` | float |
 | `d` | double |
-| `z` | boolean (`true`/`false`) |
+
+On Android 15 `adb shell content call --help` prints the binding as
+`--extra <KEY>:{b,s,i,l,f,d}:<VAL>` — there is no `z`:
+
+```bash
+adb shell content call --uri content://<app>.control --method ui_start \
+    --extra events:b:true
+```
+
+The Java and Python parsers in this repository also accept `z` as a boolean
+alias, so commands and tests written against the old table still parse, but the
+platform rejects `z` (with `[ERROR] Unsupported type: z`) before the provider
+ever sees it. Use `b` in a command you run.
 
 The value is everything after the second `:`, so `--extra why:s:a:b` is the
 string `a:b`. A malformed extra (no name, no type, unknown type) is a `400`.
@@ -176,7 +189,7 @@ it without `run-as`. A `to` outside the app's files or cache directories is a
 
 `ui_start` opens the live UI stream on `127.0.0.1:7102` by default; `port:i:0`
 asks for an ephemeral one and the reply's `ui_port` is the one bound. It takes
-`events:z:true` (send accessibility events), `formats:s:json` (a comma list of
+`events:b:true` (send accessibility events), `formats:s:json` (a comma list of
 `xml`, `json` and `text`) and `history:i:N` (replay at most N of the ring's
 events to a new subscriber). A second `ui_start` returns the running stream
 instead of binding again. `ui_stop` is idempotent and leaves the raw/encoded

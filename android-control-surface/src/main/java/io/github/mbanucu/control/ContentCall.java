@@ -22,9 +22,12 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p>Extra types are the ones the platform's {@code content} command accepts:
- * {@code s} string, {@code i} int, {@code l} long, {@code f} float, {@code d}
- * double and {@code z} boolean. The value keeps any further colons, so
- * {@code --extra why:s:a:b} is the string {@code a:b}.
+ * {@code b} boolean, {@code s} string, {@code i} int, {@code l} long,
+ * {@code f} float and {@code d} double. The platform's help prints the binding
+ * as {@code <KEY>:{b,s,i,l,f,d}:<VAL>}; there is no {@code z}. This parser also
+ * accepts {@code z} as a boolean alias for callers and tests that predate the
+ * fix, but a real command must use {@code b}. The value keeps any further
+ * colons, so {@code --extra why:s:a:b} is the string {@code a:b}.
  */
 public final class ContentCall {
 
@@ -48,9 +51,9 @@ public final class ContentCall {
             if (name == null || name.isEmpty()) {
                 throw new IllegalArgumentException("an extra needs a name");
             }
-            if (type == null || type.length() != 1 || "silfdz".indexOf(type.charAt(0)) < 0) {
+            if (type == null || type.length() != 1 || "bsilfdz".indexOf(type.charAt(0)) < 0) {
                 throw new IllegalArgumentException("unknown extra type '" + type
-                        + "'; use s, i, l, f, d or z");
+                        + "'; use b, s, i, l, f, d or z (z is a boolean alias for b)");
             }
             this.name = name;
             this.type = type;
@@ -83,6 +86,7 @@ public final class ContentCall {
                         return Float.valueOf(value.trim());
                     case 'd':
                         return Double.valueOf(value.trim());
+                    case 'b':
                     case 'z':
                         return Boolean.valueOf(value.trim());
                     default:

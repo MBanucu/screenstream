@@ -31,7 +31,10 @@ from typing import Iterable, Mapping
 #: must match; test/test_control.py reads that constant from the Java source.
 SCHEMA_VERSION = 1
 
-TYPES = "silfdz"
+#: The platform's `content` extra letters: b boolean, s string, i int, l long,
+#: f float, d double. `z` is accepted as a boolean alias for older callers, but
+#: a real command must use `b`; the platform rejects `z`.
+TYPES = "bsilfdz"
 
 # `content call` prints `Result: Bundle[{code=0, data=...}]`; the data's newlines
 # are literal, so the match has to span them.
@@ -57,8 +60,8 @@ class Extra:
         if not sep or not sep2 or not name:
             raise ValueError("extra %r is not name:type:value" % text)
         if len(type_) != 1 or type_ not in TYPES:
-            raise ValueError("unknown extra type %r; use s, i, l, f, d or z"
-                             % type_)
+            raise ValueError("unknown extra type %r; use b, s, i, l, f, d or z "
+                             "(z is a boolean alias for b)" % type_)
         return cls(name, type_, value)
 
     def typed(self):
@@ -69,7 +72,7 @@ class Extra:
                 return int(text)
             if self.type in ("f", "d"):
                 return float(text)
-            if self.type == "z":
+            if self.type in ("b", "z"):
                 return text.lower() == "true"
         except ValueError:
             return None

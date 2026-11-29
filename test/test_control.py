@@ -223,9 +223,34 @@ class CallGrammarTests(unittest.TestCase):
         self.assertEqual(0, control.parse_extra("offset:l:0").typed())
         self.assertEqual(2.5, control.parse_extra("scale:f:2.5").typed())
         self.assertEqual(2.5, control.parse_extra("scale:d:2.5").typed())
-        self.assertIs(True, control.parse_extra("record:z:true").typed())
+        self.assertIs(True, control.parse_extra("events:b:true").typed())
         self.assertEqual("a", control.parse_extra("a:s:a").typed())
         self.assertIsNone(control.parse_extra("port:i:nope").typed())
+
+    def test_boolean_letter_and_alias_both_type_as_boolean(self):
+        self.assertIs(True, control.parse_extra("events:b:true").typed())
+        self.assertIs(False, control.parse_extra("events:b:false").typed())
+        self.assertIs(True, control.parse_extra("record:z:true").typed())
+
+    def test_every_platform_extra_letter_round_trips(self):
+        for letter, value, expected in (
+                ("b", "true", True),
+                ("s", "a:b", "a:b"),
+                ("i", "7", 7),
+                ("l", "8", 8),
+                ("f", "2.5", 2.5),
+                ("d", "2.5", 2.5)):
+            text = "name:%s:%s" % (letter, value)
+            extra = control.parse_extra(text)
+            self.assertEqual(letter, extra.type)
+            self.assertEqual(text, str(extra))
+            self.assertEqual(expected, extra.typed())
+
+    def test_unknown_extra_letter_is_the_documented_error(self):
+        with self.assertRaises(ValueError) as caught:
+            control.parse_extra("events:q:true")
+        self.assertIn("unknown extra type 'q'", str(caught.exception))
+        self.assertIn("b, s, i, l, f, d or z", str(caught.exception))
 
     def test_malformed_extras_are_refused(self):
         for text in ("port", "port:0", ":i:0", "port:x:0"):

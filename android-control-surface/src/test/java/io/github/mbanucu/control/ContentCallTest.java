@@ -31,9 +31,47 @@ public class ContentCallTest {
         assertEquals(0L, ContentCall.Extra.parse("offset:l:0").typed());
         assertEquals(2.5f, ContentCall.Extra.parse("scale:f:2.5").typed());
         assertEquals(2.5d, ContentCall.Extra.parse("scale:d:2.5").typed());
-        assertEquals(Boolean.TRUE, ContentCall.Extra.parse("record:z:true").typed());
+        assertEquals(Boolean.TRUE, ContentCall.Extra.parse("events:b:true").typed());
         assertEquals("a", ContentCall.Extra.parse("a:s:a").typed());
         assertEquals(null, ContentCall.Extra.parse("port:i:nope").typed());
+    }
+
+    @Test
+    public void theBooleanLetterAndItsAliasBothTypeAsBoolean() {
+        assertEquals(Boolean.TRUE, ContentCall.Extra.parse("events:b:true").typed());
+        assertEquals(Boolean.FALSE, ContentCall.Extra.parse("events:b:false").typed());
+        assertEquals(Boolean.TRUE, ContentCall.Extra.parse("record:z:true").typed());
+    }
+
+    @Test
+    public void everyPlatformExtraLetterRoundTrips() {
+        Object[][] cases = {
+                {"b", "true", Boolean.TRUE},
+                {"s", "a:b", "a:b"},
+                {"i", "7", 7},
+                {"l", "8", 8L},
+                {"f", "2.5", 2.5f},
+                {"d", "2.5", 2.5d},
+        };
+        for (Object[] expected : cases) {
+            String text = "name:" + expected[0] + ":" + expected[1];
+            ContentCall.Extra extra = ContentCall.Extra.parse(text);
+            assertEquals(text, expected[0], extra.type);
+            assertEquals(text, extra.toString());
+            assertEquals(text, expected[2], extra.typed());
+        }
+    }
+
+    @Test
+    public void anUnknownExtraLetterIsTheDocumentedError() {
+        try {
+            ContentCall.Extra.parse("events:q:true");
+            fail("accepted an unknown extra letter");
+        } catch (IllegalArgumentException expected) {
+            String message = expected.getMessage();
+            assertTrue(message, message.contains("unknown extra type 'q'"));
+            assertTrue(message, message.contains("b, s, i, l, f, d or z"));
+        }
     }
 
     @Test
