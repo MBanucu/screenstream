@@ -590,14 +590,65 @@ and `recording_from_ns` is that shift. A test that passed on a frame at `ts_ns`
 looks for it at `ts_ns - recording_from_ns`.
 
 `recording_from_ns` is only defined once the file has a frame. The `record` reply
-can arrive before the seed has been encoded, so it answers
-`recording_from_ns=-` with `recording_from_ns_state=unknown`; a later `status`
-turns that into the positive device timestamp and `known`. After `recording` (or
-`stop`) has finalised a file with at least one frame, the reply carries its
-numeric `recording_from_ns`, which is what a harness should read. The value is
-never `0` for a recording that has frames. `recording_from_ns_state=none` means
-no recording has run, and the historical `recording_from_ns=0` there is not a
-base to subtract.
+waits briefly for the seed to be encoded, so a normal start answers the positive
+device timestamp and `recording_from_ns_state=known` in that reply; if the
+encoder is slower than the wait, it keeps the honest `recording_from_ns=-` with
+`recording_from_ns_state=unknown`, and a later `status` fills it in. After `recording` (or `stop`) has
+finalised a file with at least one frame, the reply carries its numeric
+`recording_from_ns`, which is what a harness should read. The value is never `0`
+for a recording that has frames. `recording_from_ns_state=none` means no
+recording has run, and the historical `recording_from_ns=0` there is not a base
+to subtract.
+
+### The frame timeline beside the recording
+
+At finalisation the recorder writes a sidecar next to the MP4:
+`screen-20260101-120000.mp4` gets `screen-20260101-120000.frames.csv`. It is
+written to a temporary file and renamed into place, so a reader sees either the
+whole timeline or no file, and `recording`/`stop` do not return until it is
+there. A recording with no frames gets no sidecar: nothing claims a timeline
+that does not exist.
+
+```csv
+# screenstream frame timeline
+# recording_from_ns=95999918885000
+# timescale=90000
+number,pts_ms,device_ns
+0,0,95999918885000
+1,99,96000018885000
+2,3000,96000118885000
+```
+
+One row per frame the file kept, in file order. `number` is the row index (and
+the frame's order in the track), `pts_ms` is its presentation time in the file
+in milliseconds from zero, and `device_ns` is the same frame on the stream's
+device clock. `recording_from_ns` is the first row's `device_ns` and matches the
+reply; `timescale` is the MP4 video timescale, 90000, included so a consumer can
+compare the sidecar with `ffprobe`'s PTS without being told what it is. The rows
+are already in milliseconds and nanoseconds, so the mapping needs no timescale:
+
+```
+device_ns = recording_from_ns + pts_ms * 1e6
+```
+
+`pts_ms` is truncated from microseconds, so use the row's `device_ns` when the
+answer must be exact; the formula is for a consumer that, like `ffprobe`, only
+has the millisecond time.
+
+A test that passed on a frame at `ts_ns` looks for it at `ts_ns -
+recording_from_ns`, or asks the client for the nearest row:
+
+```python
+from screenstream_client import nearest_frame
+
+frame = nearest_frame("out/recordings/screen-20260101-120000.frames.csv", ts_ns)
+print(frame.number, frame.pts_ms, frame.device_ns)
+```
+
+A kill or force-stop leaves the MP4 as it was and does not write the sidecar:
+the MP4 is samples plus whatever index the finalisation wrote, and there is no
+finalisation on a kill. The still-screen caveat above is about frames, not the
+timeline.
 
 Measured on this phone, 1440x3200: a 9 s capture wrote 66 frames to a 2.9 MB file,
 `ffprobe` reads it as h264 1440x3200, 9.01 s, 66 frames, and a frame from the

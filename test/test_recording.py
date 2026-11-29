@@ -10,13 +10,18 @@ to be a misleading ``recording_from_ns=0``.
 
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "client"))
+
+import screenstream_client as client  # noqa: E402
+
 SOURCES = ROOT / "src" / "main" / "java" / "io" / "github" / "mbanucu" / "screenstream"
-PURE = ("RecordingClock.java", "RecordingReport.java")
+PURE = ("RecordingClock.java", "RecordingReport.java", "FrameTimeline.java")
 PROBE = (ROOT / "test" / "java" / "io" / "github" / "mbanucu" / "screenstream"
          / "RecordingProbe.java")
 APP_DOC = ROOT / "docs" / "app.md"
@@ -72,6 +77,7 @@ class RecordingTests(unittest.TestCase):
     def test_probe_says_what_it_checked(self):
         self.assertIn("startedAtUs, PTS shift and frame counts", self.probe.stdout)
         self.assertIn("known/unknown/none reply states", self.probe.stdout)
+        self.assertIn("sidecar format, naming and atomic replace", self.probe.stdout)
 
     def test_before_a_frame_the_base_is_unknown_and_nothing_is_counted(self):
         self.assertEqual(-1, self.summary["before_base"])
@@ -132,6 +138,50 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual("-", reply["recording_from_ns"])
         self.assertEqual("unknown", reply["recording_from_ns_state"])
         self.assertNotEqual("0", reply["recording_from_ns"])
+
+    def test_an_empty_timeline_writes_no_sidecar(self):
+        self.assertEqual(0, self.summary["timeline_empty_written"])
+        self.assertEqual(0, self.summary["timeline_empty_frames"])
+
+    def test_the_sidecar_is_named_beside_its_recording(self):
+        self.assertEqual(1, self.summary["timeline_written"])
+        self.assertEqual(1, self.summary["timeline_name"])
+        self.assertTrue((self.output / "screen-20260101-120000.frames.csv").exists())
+        self.assertFalse((self.output / "screen-20260101-120000.frames.csv.tmp").exists())
+
+    def test_the_sidecar_header_names_the_base_and_timescale(self):
+        text = (self.output / "screen-20260101-120000.frames.csv").read_text(
+            encoding="utf-8")
+        self.assertIn("# recording_from_ns=%d\n" % BASE_NS, text)
+        self.assertIn("# timescale=90000\n", text)
+        self.assertIn("number,pts_ms,device_ns\n", text)
+        self.assertEqual(3, self.summary["timeline_frames"])
+        self.assertEqual(BASE_NS, self.summary["timeline_base"])
+
+    def test_the_first_device_ns_is_the_base_and_the_last_row_is_the_last_pts(self):
+        line = (self.output / "screen-20260101-120000.frames.csv").read_text(
+            encoding="utf-8").strip().splitlines()[-1]
+        self.assertEqual("2,3000,%d" % (BASE_NS + 3_000_000_000), line)
+        first = (self.output / "screen-20260101-120000.frames.csv").read_text(
+            encoding="utf-8").strip().splitlines()[-3]
+        self.assertEqual("0,0,%d" % BASE_NS, first)
+
+    def test_the_sidecar_maps_a_device_ns_to_the_nearest_frame(self):
+        sidecar = self.output / "screen-20260101-120000.frames.csv"
+        timeline = client.read_timeline(sidecar)
+        self.assertEqual(BASE_NS, timeline.recording_from_ns)
+        self.assertEqual(0, timeline.nearest(BASE_NS).number)
+        self.assertEqual(1, timeline.nearest(BASE_NS + 99_000_000).number)
+        self.assertEqual(2, timeline.nearest(BASE_NS + 2_500_000_000).number)
+
+    def test_a_second_finalisation_replaces_the_sidecar_whole(self):
+        self.assertEqual(1, self.summary["timeline_replaced"])
+        text = (self.output / "screen-20260101-130000.frames.csv").read_text(
+            encoding="utf-8")
+        rows = [row for row in text.splitlines() if row and not row.startswith("#")]
+        self.assertEqual(["number,pts_ms,device_ns",
+                          "0,0,%d" % BASE_NS,
+                          "1,1000,%d" % (BASE_NS + 1_000_000_000)], rows)
 
     def test_the_recording_docs_describe_the_seed_and_unknown_base(self):
         text = APP_DOC.read_text(encoding="utf-8")
