@@ -626,7 +626,7 @@ jobs:
     needs: [prepare, apk]
     if: ${{ !cancelled() && needs.apk.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       # Draft releases are only returned to a token with write access, so this
       # read-back job needs it even though it uploads nothing.
@@ -649,6 +649,196 @@ jobs:
           done
           echo "### draft $tag" | tee -a "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "$assets" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # A green upload only proves Central accepted the deployment. Resolve the
+      # coordinates a consumer would, including the POM's dependency version:
+      # publishing the AAR at the new number while the root POM still names the
+      # previous control surface is exactly the failure this catches.
+      - name: The Maven artifacts are resolvable
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          base=https://repo1.maven.org/maven2/io/github/mbanucu
+          version=${VERSION#v}
+
+          # Central's --wait returns when the deployment is PUBLISHED, but the
+          # CDN can lag it. Retry a bounded five minutes rather than fail the
+          # release on the first 404.
+          fetch() {
+            local url=$1 code=""
+            for _ in $(seq 1 30); do
+              code=$(curl -sS -o /dev/null -w '%{http_code}' "$url" || true)
+              if [ "$code" = "200" ]; then
+                echo "$code $url"
+                return 0
+              fi
+              sleep 10
+            done
+            echo "::error::$url last answered ${code:-no response}" >&2
+            return 1
+          }
+
+          for artifact in android-control-surface screenstream; do
+            fetch "$base/$artifact/maven-metadata.xml"
+            metadata=$(curl -fsSL "$base/$artifact/maven-metadata.xml")
+            if ! printf '%s' "$metadata" | grep -q "<version>$version</version>"; then
+              echo "::error::$artifact maven-metadata.xml does not list $version"
+              exit 1
+            fi
+            for file in \
+              "$artifact-$version.aar" \
+              "$artifact-$version.pom" \
+              "$artifact-$version-sources.jar" \
+              "$artifact-$version-javadoc.jar"; do
+              fetch "$base/$artifact/$version/$file"
+            done
+          done
+
+          # The dependency has to be the same release, not just present.
+          pom="$base/screenstream/$version/screenstream-$version.pom"
+          cat > "$RUNNER_TEMP/check_pom.py" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          want = sys.argv[1]
+          root = ET.fromstring(sys.stdin.read())
+          for node in root.iter():
+              if node.tag.split('}')[-1] != 'dependency':
+                  continue
+              fields = {child.tag.split('}')[-1]: (child.text or '').strip()
+                        for child in node}
+              if fields.get('artifactId') != 'android-control-surface':
+                  continue
+              if fields.get('version') != want:
+                  sys.exit('the POM names android-control-surface %s, not %s'
+                           % (fields.get('version'), want))
+              print('screenstream POM depends on android-control-surface %s' % want)
+              break
+          else:
+              sys.exit('the screenstream POM has no android-control-surface dependency')
+          PY
+          curl -fsSL "$pom" | python3 "$RUNNER_TEMP/check_pom.py" "$version"
+
+          {
+            echo "### Maven Central evidence"
+            echo "- $base/screenstream/$version/screenstream-$version.aar"
+            echo "- $base/screenstream/$version/screenstream-$version.pom"
+            echo "- $base/android-control-surface/$version/android-control-surface-$version.aar"
+            echo "- root POM names android-control-surface \`$version\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The distribution a user installs is the one PyPI serves, not the tree
+      # this workflow built: download it, install it in a clean venv and run
+      # every console script.
+      - name: The published client installs and runs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          version=${VERSION#v}
+          venv="$RUNNER_TEMP/client-venv"
+          downloads="$RUNNER_TEMP/client-dist"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --quiet --upgrade pip
+          mkdir -p "$downloads"
+
+          downloaded=0
+          for _ in $(seq 1 30); do
+            if "$venv/bin/pip" download --quiet --no-deps --dest "$downloads" \
+                "screenstream-client==$version"; then
+              downloaded=1
+              break
+            fi
+            sleep 10
+          done
+          if [ "$downloaded" -ne 1 ]; then
+            echo "::error::screenstream-client==$version is not installable from PyPI"
+            exit 1
+          fi
+          wheel=$(ls "$downloads"/screenstream_client-"$version"-*.whl)
+          "$venv/bin/pip" install --quiet --no-deps "$wheel"
+          "$venv/bin/python" -c \
+            "import importlib.metadata as m, screenstream_client as c; print('client', m.version('screenstream-client'), 'protocol', c.PROTOCOL_VERSION)"
+          for command in screenstream-stream screenstream-fmp4 screenstream-ui; do
+            "$venv/bin/$command" --help >/dev/null
+            echo "$command --help: ok"
+          done
+          {
+            echo "### PyPI evidence"
+            echo "- installed \`$(basename "$wheel")\` in a clean venv"
+            echo "- screenstream-stream, screenstream-fmp4 and screenstream-ui answered --help"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # apksigner and aapt2 read the downloaded asset itself, not the build
+      # directory: a replaced upload or a wrong signer has to fail here.
+      - name: Android SDK for the downloaded APK
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          manager=$(command -v sdkmanager || echo "$sdk/cmdline-tools/latest/bin/sdkmanager")
+          build_tools=$(python3 tools/versions.py buildTools)
+          yes | "$manager" --licenses >/dev/null 2>&1 || true
+          "$manager" "build-tools;$build_tools" >/dev/null
+          echo "ANDROID_HOME=$sdk" >>"$GITHUB_ENV"
+          echo "PATH=$sdk/build-tools/$build_tools:$PATH" >>"$GITHUB_ENV"
+
+      - name: The downloaded APK verifies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          version="${{ needs.prepare.outputs.version }}"
+          dir="$RUNNER_TEMP/release-assets"
+          mkdir -p "$dir"
+          gh release download "$tag" --dir "$dir" --clobber \
+            --pattern "screenstream-$version.apk*"
+          ( cd "$dir" && sha256sum -c "screenstream-$version.apk.sha256" )
+
+          apk="$dir/screenstream-$version.apk"
+          expected_signer=$(tr -d '[:space:]' < release/keystore.sha256)
+          signer=$(apksigner verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 | tr 'A-F' 'a-f')
+          if [ "$signer" != "$expected_signer" ]; then
+            echo "::error::the downloaded APK signer is ${signer:-none}, expected $expected_signer"
+            exit 1
+          fi
+
+          badging=$(aapt2 dump badging "$apk")
+          name=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          code=$(printf '%s\n' "$badging" \
+            | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          if [ "$name" != "$version" ]; then
+            echo "::error::the downloaded APK declares versionName '$name', expected $version"
+            exit 1
+          fi
+          if [ -z "$code" ]; then
+            echo "::error::the downloaded APK has no versionCode"
+            exit 1
+          fi
+
+          # The provider is what makes an installed app answer content call;
+          # confirm the asset still declares it.
+          dump=$(aapt2 dump xmltree "$apk" --file AndroidManifest.xml)
+          if ! printf '%s\n' "$dump" | grep -qF "io.github.mbanucu.screenstream.control" \
+              || ! printf '%s\n' "$dump" | grep -qF "io.github.mbanucu.screenstream.ControlProvider"; then
+            echo "::error::the downloaded APK does not declare the control provider"
+            exit 1
+          fi
+
+          {
+            echo "### APK asset evidence"
+            echo "- \`screenstream-$version.apk\` sha256 matches its published checksum"
+            echo "- signer SHA-256 \`$signer\` matches release/keystore.sha256"
+            echo "- versionName \`$name\`, versionCode \`$code\`"
+            echo "- control provider is declared"
+          } >>"$GITHUB_STEP_SUMMARY"
 
   # Publication is the last job, and only after verify read every asset back. A
   # dispatch that targeted one registry is a backfill, not a new publication.

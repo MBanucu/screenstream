@@ -102,7 +102,7 @@ are attached while it is a draft, and the last job flips it to published:
 | `maven-central` | `publish.sh` for the control surface, waits for `PUBLISHED`, then screenstream | two permanent Central deployments |
 | `pypi` | builds and uploads the client with trusted publishing | a wheel and sdist on PyPI |
 | `apk` | builds, signs and identity-checks the APK, attaches it and its `sha256` to the draft | a draft asset |
-| `verify` | reads the draft back before anything becomes visible | a go/no-go for publication |
+| `verify` | reads everything back: Maven metadata/artifacts and the POM dependency, the PyPI client in a clean venv, and the downloaded APK's checksum, signer and badging | a go/no-go for publication |
 | `publish-release` | `gh release edit --draft=false` | the public release |
 
 The ordering is deliberate, and it is the cross-stage policy:
@@ -115,7 +115,13 @@ The ordering is deliberate, and it is the cross-stage policy:
   draft unpublished and no APK attached.
 - **Verify before publication.** A failed stage leaves the draft unpublished
   and names the stage that stopped. Nothing user-visible exists until the last
-  job succeeds.
+  job succeeds. `verify` is a fetch-back, not a re-read of the build directory:
+  it checks the two `maven-metadata.xml` files and every `.aar`/`.pom`/sources/
+  javadoc URL, parses the root POM to prove it names
+  `android-control-surface:<version>`, downloads `screenstream-client==<version>`
+  and runs all three console scripts in a clean venv, and downloads the attached
+  APK to verify its published `sha256`, signer and badging. The resolved URLs
+  and versions go on the run summary; any mismatch leaves the draft unpublished.
 - **One dispatch is a backfill, not a shortcut.** `target: maven`, `pypi` or
   `apk` runs that stage and its prerequisites for an existing tag, through the
   same prepare, gates and verify; it never creates a second release event and
@@ -266,9 +272,12 @@ both archives:
    `aapt2` and fails on a wrong `versionName`/`versionCode`, and refuses an APK
    without the control provider: a tag whose APK has no control provider must
    fail.
-7. **Verify, then publish**: `verify` reads the draft's assets back. Only when it
-   succeeds does `publish-release` flip the draft to published. A failure at any
-   stage names the stage and leaves the draft unpublished.
+7. **Verify, then publish**: `verify` resolves both Maven coordinates and the
+   POM's dependency version, installs the published client from PyPI and runs its
+   three scripts, and downloads the APK to re-check its sha256, signer and
+   badging. Only when it succeeds does `publish-release` flip the draft to
+   published. A failure at any stage names the stage and leaves the draft
+   unpublished.
 8. **Re-running is safe**: an already-published Maven version prints
    `deployment: already-published` and uploads nothing, and the APK attach uses
    `--clobber`, so retrying a half of the release does not fail on what already
