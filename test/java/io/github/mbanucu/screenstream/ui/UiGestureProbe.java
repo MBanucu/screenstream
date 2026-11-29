@@ -185,7 +185,9 @@ public final class UiGestureProbe {
         eq("tap 540 1200", actions.get(0).detail);
         eq("text Alice", actions.get(1).detail);
         eq("540,1200,50", driver.strokes.get(0));
-        eq("Alice", driver.texts.get(0));
+        eq("Alice", driver.typed.get(0));
+        note("typed_text", driver.typed.get(0));
+        note("typed_count", driver.typed.size());
         eq("200,550,50", driver.strokes.get(1));
         note("ok_result", ok.code);
         note("ok_steps", ok.steps);
@@ -491,7 +493,7 @@ public final class UiGestureProbe {
     private static final class FakeDriver implements UiSequenceRunner.Driver {
         final UiSnapshot snapshot;
         final List<String> strokes = Collections.synchronizedList(new ArrayList<>());
-        final List<String> texts = Collections.synchronizedList(new ArrayList<>());
+        final List<String> typed = Collections.synchronizedList(new ArrayList<>());
         int backs;
         int homes;
         int probes;
@@ -559,8 +561,8 @@ public final class UiGestureProbe {
         }
 
         @Override
-        public String text(String value) {
-            texts.add(value);
+        public String typeText(String value) {
+            typed.add(value);
             return null;
         }
 

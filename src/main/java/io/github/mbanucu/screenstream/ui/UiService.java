@@ -375,8 +375,14 @@ public final class UiService extends AccessibilityService {
      * Text into the field that has the input focus, the way a keyboard would:
      * an accessibility action replaces the whole value, so there is nothing to
      * clear first.
+     *
+     * <p>Deliberately not called {@code text}: {@link #text(CharSequence)} is
+     * the read-side helper, and a gesture overload taking {@code String} would
+     * win the {@code text(node.getViewIdResourceName())} call, dispatch an
+     * accessibility action during a read and put this method's failure sentence
+     * in the {@code id} field.
      */
-    String text(String value) {
+    String typeText(String value) {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
                 value);
@@ -478,8 +484,8 @@ public final class UiService extends AccessibilityService {
         }
 
         @Override
-        public String text(String value) {
-            return UiService.this.text(value);
+        public String typeText(String value) {
+            return UiService.this.typeText(value);
         }
 
         @Override
@@ -694,6 +700,17 @@ public final class UiService extends AccessibilityService {
         return node.isChecked();
     }
 
+    /**
+     * A node's {@code CharSequence} as the wire's string; null is empty.
+     *
+     * <p>This must stay the only {@code text} method in this class. Several
+     * {@code AccessibilityNodeInfo} getters return {@code CharSequence}, but
+     * {@code getViewIdResourceName()} returns {@code String}; a gesture method
+     * {@code text(String)} beside this helper would win that call by overload
+     * resolution. {@link #node(AccessibilityNodeInfo)} would then dispatch an
+     * {@code ACTION_SET_TEXT} for every node and its id would be the gesture's
+     * failure sentence instead of the resource id.
+     */
     private static String text(CharSequence value) {
         return value == null ? "" : value.toString();
     }

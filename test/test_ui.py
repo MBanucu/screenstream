@@ -205,6 +205,24 @@ class UiEncoderTests(unittest.TestCase):
         self.assertEqual("", xml_pin.get("text"))
         self.assertEqual("", xml_pin.get("content-desc"))
 
+    def test_a_resource_id_survives_to_the_encoder_unchanged(self):
+        # UiService.node() maps the id through text(getViewIdResourceName()).
+        # This is the serializer half of that path: a real-looking resource id
+        # in the model must appear byte-for-byte in both renderings, so a
+        # gesture overload that captured the getter would show up here as a
+        # missing id rather than only in a source grep.
+        resource_id = "com.example:id/title"
+        self.assertIn('resource-id="%s"' % resource_id, self.xml_text)
+        self.assertIn('"id":"%s"' % resource_id, self.json_text)
+        json_title = next(node for node in walk(json_node(self.json["root"]))
+                          if node["id"] == resource_id)
+        xml_title = next(element for element in self.xml.iter("node")
+                         if element.get("resource-id") == resource_id)
+        self.assertEqual(resource_id, json_title["id"])
+        self.assertEqual(resource_id, xml_title.get("resource-id"))
+        self.assertNotIn("no editable field has the input focus", self.xml_text)
+        self.assertNotIn("no editable field has the input focus", self.json_text)
+
     def test_text_is_one_visible_value_per_line(self):
         self.assertEqual([
             "Tom & Jerry <3 \"quoted\" 'single'",
