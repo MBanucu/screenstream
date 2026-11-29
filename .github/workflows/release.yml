@@ -13,10 +13,15 @@ name: release
 #   Maven -> PyPI: PyPI waits for Maven because a PyPI filename can never be
 #     replaced; if the AAR release fails, uploading the client burns a version
 #     with nothing to install it against.
-#   PyPI -> APK: the APK waits for both registries, so a release page is never
-#     the only place a failed release is visible.
-#   APK -> verify -> publish: the release stays a draft until every asset is
-#     attached and checked.
+#   APK beside the registries: the APK needs only `prepare`, so it is built,
+#     signed and attached while Maven and PyPI publish. The release is a draft,
+#     so an early APK is invisible to users, and a registry failure still leaves
+#     the release unpublished.
+#   APK -> emulator: the gate downloads the draft asset, so it starts as soon as
+#     the APK is attached, usually while Maven is still PUBLISHING.
+#   assets -> verify -> publish: assets waits for the registries and the APK;
+#     verify then checks everything and the release stays a draft until it
+#     passes.
 #
 # A release can fail after the irreversible uploads (Maven and PyPI cannot take
 # a version twice, and a tag cannot be moved). `target=finish` is that resume
@@ -767,12 +772,14 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-  # The signed APK is an asset of the same draft. It waits for both registries,
-  # so a release page never shows an app for a release whose libraries failed.
+  # The signed APK is an asset of the same draft. It needs only `prepare`, so it
+  # runs beside Maven and PyPI rather than after them, and nothing here reads a
+  # registry outcome or artifact. The release is still a draft, so an early APK
+  # is invisible to users, while a registry failure still keeps it unpublished.
   apk:
     name: sign and attach the APK
-    needs: [prepare, maven-central, pypi]
-    if: ${{ !cancelled() && needs.maven-central.result != 'failure' && needs.pypi.result != 'failure' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'apk') }}
+    needs: [prepare]
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'apk') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:

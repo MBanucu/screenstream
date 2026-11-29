@@ -56,9 +56,9 @@ and then fails if either artifact exposes a different API between the two builds
 self-hosted Termux job (repository variable `TERMUX_RUNNER=true`) and
 `tools/termux-build.sh` for the phone itself. `.github/workflows/release.yml`
 owns a release transaction: a push of a `v*` tag creates the GitHub release as a
-draft, publishes both registries, attaches the APK, verifies the draft and only
-then publishes it. Its runs are serialized (`concurrency: release`,
-`cancel-in-progress: false`) and every job has a `timeout-minutes`, so a dispatch
+draft, publishes both registries, builds and attaches the APK beside them,
+verifies the draft and only then publishes it. Its runs are serialized
+(`concurrency: release`, `cancel-in-progress: false`) and every job has a `timeout-minutes`, so a dispatch
 cannot race a tag push into two uploads and a hung build cannot occupy a
 runner for the six-hour default. Its Maven job runs `publish.sh` itself, once for
 `android-control-surface` and then for `screenstream` (the dependency has to
@@ -114,14 +114,37 @@ published to both registries and attached, but not yet public: it runs
 `prepare`, `verify` and `publish-release` against the existing draft and
 uploads nothing. The tag is the only input it needs.
 
+On a tag push the graph has two branches that run at once:
+
+```
+prepare
+├── maven-central → pypi
+└── apk → emulator
+
+assets           needs prepare, maven-central, pypi and apk
+verify           needs prepare, apk, emulator and assets
+publish-release  needs prepare and verify
+```
+
+The APK branch is the long pole, so it starts as soon as the draft exists
+instead of after the registries; the emulator gate downloads the draft asset
+and therefore starts while Maven is still `PUBLISHING`. The release is a
+**draft**, so an early APK is invisible to users, and a registry failure still
+leaves the release unpublished.
+
 The ordering is deliberate, and it is the cross-stage policy:
 
 - **Maven before PyPI.** A PyPI filename can never be replaced. If the AAR
   release fails, uploading the client would burn a version with nothing to
   install it against.
-- **Both registries before the APK.** A release page never shows an installable
-  app for a library release that did not happen. A Maven failure leaves the
-  draft unpublished and no APK attached.
+- **The APK chain beside the registries.** `apk` needs only `prepare`: it
+  builds, signs and attaches the APK while `maven-central` and `pypi` publish,
+  and nothing in it reads a registry outcome, environment or artifact. The
+  `emulator` gate then needs only `apk`, so it runs beside both registries. A
+  registry failure still leaves the draft unpublished; the APK on it is not
+  user-visible, which is what a draft is for. `assets` waits for the registries
+  and `apk`, so the complete page still only exists for a release whose
+  libraries published.
 - **The released APK before publication.** The `emulator` job downloads the
   draft asset, checks its `sha256`, installs it fresh, installs the previous
   published release and then this one over it (same signer, higher
@@ -224,7 +247,7 @@ before retrying; the table says what already exists.
 | `prepare` | nothing, or a draft with no assets | fix the tag/version/prerelease problem, then re-run. Nothing was uploaded. |
 | `maven-central` | possibly `android-control-surface` only, or neither | fix the cause and run `gh workflow run release.yml -f tag=<tag> -f target=maven`. `publish.sh` prints `already-published` for the artifact that made it, so only the missing one is uploaded. A `--wait` timeout is not a failed release: it names the state and elapsed time, and the deployment may still be publishing, so check it with `bash publish.sh --status <id>` before retrying. Central is permanent: never change what an existing coordinate means. |
 | `pypi` | both Maven artifacts PUBLISHED, maybe one PyPI file | Maven is done; re-dispatch `target=pypi`. Files already uploaded are skipped, so a partial upload completes instead of failing on the duplicate. A file that exists with different content still cannot be replaced: raise the version for the fix. |
-| `apk` | both registries published, draft has no APK | fix the APK job and re-dispatch `target=apk`; the upload uses `--clobber`, so a partial attach is replaced. The draft stays unpublished. |
+| `apk` | the draft has no APK; the registries may still be publishing | fix the APK job and re-dispatch `target=apk`; the upload uses `--clobber`, so a partial attach is replaced. The draft stays unpublished. |
 | `emulator` | the draft APK exists but is unproven | fix the cause, re-dispatch `target=apk` (or `target=all` for a full re-check). Do not publish around it: this is the install/update/capture proof. |
 | `assets` | registries published, draft missing some files | re-dispatch `target=all`; every attach is `--clobber`, Maven answers `already-published` and PyPI skips the files it already has, so only assets are remade. |
 | `verify` | everything is attached, nothing is public | fix the mismatch and re-dispatch `target=finish`: it re-verifies the existing draft and publishes it, without repeating the registries, the APK or the emulator gate. Do not flip the draft by hand; the point of `verify` is that publication only follows a green fetch-back. |
@@ -474,7 +497,7 @@ both archives:
    and `client/pyproject.toml` and creates the GitHub release as a draft. A tag
    that matches neither fails before any upload, and leaves no published
    release.
-5. **The Maven job runs first**: `publish.sh` for `android-control-surface`, waits
+5. **Maven publishes**: `publish.sh` for `android-control-surface`, waits
    for `PUBLISHED`, then the same for `screenstream`, with `GRADLE_PUBLISH=1` so
    the bundle carries the Gradle `.module` beside the POM (six files per
    artifact). It needs the three required Maven secrets; without them the run
@@ -485,13 +508,15 @@ both archives:
 6. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.
-7. **Then the APK**: the `apk` job signs with the release keystore and attaches
-   `screenstream-<version>.apk` plus its `sha256` to the draft. It compares the
+7. **Meanwhile the APK**: `apk` needs only `prepare`, so it signs with the
+   release keystore and attaches `screenstream-<version>.apk` plus its `sha256`
+   to the draft while Maven and PyPI are still publishing. It compares the
    signer with `release/keystore.sha256`, parses the built APK's badging with
    `aapt2` and fails on a wrong `versionName`/`versionCode`, and refuses an APK
    without the control provider: a tag whose APK has no control provider must
-   fail.
-8. **The released APK runs**: the `emulator` job downloads the draft asset,
+   fail. The draft hides the early asset from users.
+8. **The released APK runs**: the `emulator` job starts as soon as `apk` is
+   done, downloads the draft asset,
    verifies its `sha256`, installs it fresh and updates over the previous
    published release, then proves `state=stopped`, `state=streaming`, one client
    frame and an `ffprobe`-readable MP4. A missing provider, a refused update or

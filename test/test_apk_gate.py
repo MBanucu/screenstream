@@ -4,8 +4,9 @@
 ``.github/workflows/release.yml`` builds and signs the APK for a tag, attaches
 it to the draft release, and only publishes the draft after the verify job. One
 workflow owns the whole transaction now (issue #62); the old standalone
-``apk.yml`` no longer exists, so there is no second path that could attach an APK
-to a release whose libraries failed.
+``apk.yml`` no longer exists. The APK is attached as soon as ``prepare`` has
+opened the draft, beside the registries (issue #94): the draft keeps it
+invisible, and publication still waits for every gate.
 
 Between the build and the attach the job parses the built manifest with
 ``aapt2`` and refuses one that does not declare the control provider at
@@ -146,12 +147,15 @@ class OneReleaseTransactionTests(unittest.TestCase):
         self.assertLess(attach, verify)
         self.assertLess(verify, publish)
 
-    def test_each_stage_waits_for_the_previous_one(self):
+    def test_each_stage_waits_for_the_stage_it_uses(self):
         text = workflow()
+        # apk needs prepare only: it runs beside the registries (issue #94).
         self.assertIn("needs: [prepare, maven-central]\n", text)
-        self.assertIn("needs: [prepare, maven-central, pypi]\n", text)
         self.assertIn("needs: [prepare, apk]\n", text)
+        self.assertIn("needs: [prepare, maven-central, pypi, apk]\n", text)
         self.assertIn("needs: [prepare, verify]\n", text)
+        apk = re.search(r"(?m)^  apk:\n(.*?)^    steps:", text, re.S).group(1)
+        self.assertIn("needs: [prepare]\n", apk)
 
     def test_a_manual_dispatch_keeps_the_gates(self):
         text = workflow()
