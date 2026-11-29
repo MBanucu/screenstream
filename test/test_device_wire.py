@@ -3,7 +3,10 @@
 
     adb forward tcp:7200 tcp:7100
     SCREENSTREAM_DEVICE=1 SCREENSTREAM_PORT=7200 \
-        python3 -m unittest test.test_device_wire -v
+        python3 test/test_device_wire.py -v
+
+The file is run directly, not with ``-m unittest test.test_device_wire``: the
+stdlib's own ``test`` package shadows this directory's name.
 
 It is skipped unless ``SCREENSTREAM_DEVICE=1``. It checks that the parser and
 the real stream agree on one frame: the size the header promises is the number
