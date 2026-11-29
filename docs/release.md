@@ -92,13 +92,15 @@ not ours.
 ## One release transaction
 
 There is one owner: `.github/workflows/release.yml`. It starts on a `v*` tag
-push (or on `workflow_dispatch` for a backfill), and every stage is a job with a
-`needs:`. The GitHub release is created **as a draft in the first job**, assets
-are attached while it is a draft, and the last job flips it to published:
+push (or on `workflow_dispatch` for a backfill, or `target=verify` for a
+no-upload dry run), and every stage is a job with a `needs:`. The GitHub release
+is created **as a draft in the first job**, assets are attached while it is a
+draft, and the last job flips it to published:
 
 | job | what it does | what it leaves behind |
 |---|---|---|
 | `prepare` | checks the tag against the catalog and the client, opens the draft | a draft release, still unpublished |
+| `verify-only` | `target=verify` dispatch: builds both libraries, the APK, client wheel/sdist, runs the signer/provider/client/emulator gates | nothing outside the runner |
 | `maven-central` | `publish.sh` for the control surface, waits for `PUBLISHED`, then screenstream | two permanent Central deployments |
 | `pypi` | builds and uploads the client with trusted publishing | a wheel and sdist on PyPI |
 | `apk` | builds, signs and identity-checks the APK, attaches it and its `sha256` to the draft | a draft asset |
@@ -147,11 +149,36 @@ The ordering is deliberate, and it is the cross-stage policy:
   same prepare, gates and verify; it never creates a second release event and
   never publishes the draft. A dispatch from a feature branch (see the tag
   provenance rule below) is refused.
+- **`target: verify` is a dry run.** It builds both libraries, the APK, the wheel
+  and the sdist, runs the manifest/signer/provider gates, installs the client,
+  and runs the emulator capture gate — including an update over the previous
+  published release — and **uploads nothing**: no release, no Central deployment,
+  no PyPI upload, no asset. It is the way to exercise a workflow change without
+  spending a version number, and it needs no `tag` input. It still signs the APK
+  with the release key, because the signer is one of the gates.
 
 Re-running is safe inside that one run: Central answers `already-published`
 instead of failing, and the APK upload uses `--clobber` for the file it attached
 before. PyPI is the exception — its filenames are permanent — so a retry there
-is a different version, which the half-release runbook covers.
+is a different version, which [the half-release runbook](#when-a-stage-fails)
+covers.
+
+### Prereleases
+
+A stable version must never reach Central or PyPI from a run marked as a
+prerelease. There are two independent guards:
+
+- the tag must be `v<major>.<minor>.<patch>`; `v0.4.0-rc1` fails the numeric
+  check in `prepare` before anything is uploaded;
+- if the GitHub release already exists with `prerelease: true`, `prepare` stops
+  with `is marked prerelease; this pipeline publishes stable versions only`
+  before Maven is reached. The draft it would have created is the only thing
+  touched.
+
+A release candidate therefore has no path through this pipeline. If an RC must
+be published, it needs a real version number and a separate decision, not a
+pre-release flag on this workflow. `verify` is the supported way to rehearse a
+release without publishing.
 
 ### Tag protection and provenance
 
@@ -176,6 +203,101 @@ bash tools/protect-tags.sh        # gh api POST repos/<repo>/rulesets
 - a `workflow_dispatch` runs from `main` or an existing `v*` tag and its `tag`
   input must already exist. A feature branch cannot dispatch its own copy of
   this workflow to publish.
+
+## When a stage fails
+
+Every stage is separate, so a failure leaves a known state. Read the failed job
+before retrying; the table says what already exists.
+
+| failed stage | what is left behind | what to do |
+|---|---|---|
+| `prepare` | nothing, or a draft with no assets | fix the tag/version/prerelease problem, then re-run. Nothing was uploaded. |
+| `maven-central` | possibly `android-control-surface` only, or neither | fix the cause and run `gh workflow run release.yml -f tag=<tag> -f target=maven`. `publish.sh` prints `already-published` for the artifact that made it, so only the missing one is uploaded. Central is permanent: never change what an existing coordinate means. |
+| `pypi` | both Maven artifacts PUBLISHED, maybe one PyPI file | Maven is done; re-dispatch `target=pypi`. If a file for that version already exists, PyPI rejects the retry: that version is spent. Do not delete or overwrite; raise the version for the fix. |
+| `apk` | both registries published, draft has no APK | fix the APK job and re-dispatch `target=apk`; the upload uses `--clobber`, so a partial attach is replaced. The draft stays unpublished. |
+| `emulator` | the draft APK exists but is unproven | fix the cause, re-dispatch `target=apk` (or `target=all` for a full re-check). Do not publish around it: this is the install/update/capture proof. |
+| `assets` | registries published, draft missing some files | re-dispatch `target=all`; every attach is `--clobber`. The registries answer `already-published`, so only assets are remade. |
+| `verify` | everything is attached, nothing is public | re-dispatch `target=all` after fixing the mismatch. Do not flip the draft by hand; the point of `verify` is that publication only follows a green fetch-back. |
+| `publish-release` | the draft is complete and verified | run `gh release edit <tag> --draft=false` after checking the run; no upload is repeated. |
+
+### Resume a Maven-only failure
+
+`publish.sh` waits for `PUBLISHED` per artifact and prints `already-published`
+for one that is already there, so the safe retry is the same dispatch:
+
+```bash
+gh workflow run release.yml -f tag=v0.4.0 -f target=maven
+```
+
+If the control surface published and screenstream did not, this publishes only
+screenstream. If the POM named the wrong dependency version, Central already has
+a coordinate that cannot be edited: fix the POM, bump the version, tag again.
+
+### Resume a PyPI-only failure
+
+Central has both artifacts; only the client is missing. Re-dispatch
+`target=pypi`. A filename already accepted for `0.4.0` can never be uploaded
+again, even after a yank, so a bad wheel means a new version — never a retry of
+the same one:
+
+```bash
+gh workflow run release.yml -f tag=v0.4.0 -f target=pypi
+```
+
+### Remove a draft and abandon a version
+
+A failed release is still a draft, invisible to users. To abandon it:
+
+```bash
+gh release delete v0.4.0 --yes     # drafts only; does not touch the tag
+```
+
+The tag is protected and must not be moved: point a new version at the fix
+instead. Deleting the draft frees the release page, not the version number. If
+Central or PyPI already accepted files for that version, the number stays spent;
+`v0.4.1` is the next release.
+
+### Yank on PyPI, nothing on Central
+
+- **PyPI** has *yank*: `pip install screenstream-client==0.4.0` still works, but
+  new resolution skips the file. Use the project's *Manage → Releases → Yank*
+  page, or `POST https://pypi.org/pypi/screenstream-client/0.4.0/yank/` with an
+  API token; `--undo` is the same endpoint with `.../unyank/`. Yanking is for a
+  broken or unsafe file, not for replacing it. Deleting a release outright needs
+  PyPI support and is not part of this runbook.
+- **Maven Central is immutable.** A published coordinate cannot be yanked,
+  edited or deleted by the maintainer. The only remedy is a new version; a
+  bundle still in the staging repository may be dropped before it is released,
+  but `publish.sh` waits for `PUBLISHED`, so a green job is already permanent.
+
+### Mark a release broken
+
+There is no "broken" flag on GitHub. Do all of these, in order:
+
+1. Edit the release notes to lead with a warning and the fixed version:
+   `gh release edit v0.4.0 --notes "BROKEN: use v0.4.1. <reason>"`.
+2. Yank the PyPI file if the client is affected (above); leave the Maven
+   coordinate in place and publish the fix.
+3. If the APK is affected, remove it from the release page and say so in the
+   notes: `gh release delete-asset v0.4.0 screenstream-0.4.0.apk --yes` (and its
+   `.sha256`), then attach the fixed APK to the new release. Never re-sign the
+   same version under the same tag.
+4. Publish `v0.4.1` through the normal transaction, not by editing `v0.4.0`.
+
+### Drill the dry run
+
+`target=verify` is the rehearsal. Run it from `main`; it builds and gates
+everything and uploads nothing:
+
+```bash
+gh workflow run release.yml -f target=verify
+gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId \
+  --jq '.[0].databaseId')"
+```
+
+The run summary lists the built AARs, APK, wheel and sdist and the checks that
+passed. It is also the check to run after changing this workflow, before a tag
+is cut.
 
 ## Releasing the app: the APK on GitHub
 
@@ -267,49 +389,52 @@ console scripts -- `screenstream-stream`, `screenstream-fmp4` and
 checks that each script starts and the host-side tests check the licence is in
 both archives:
 
-1. **Bump the version** in `gradle/libs.versions.toml` (`projectVersion`) and in
+1. **Rehearse without a version**: `gh workflow run release.yml -f target=verify`
+   builds both libraries, the APK, the wheel and sdist and runs every gate,
+   uploading nothing. Do this before the first tag after a workflow change.
+2. **Bump the version** in `gradle/libs.versions.toml` (`projectVersion`) and in
    `client/pyproject.toml`. They must agree; `test/test_client.py` fails if they
    do not, and `release.yml` refuses a tag that matches neither.
-2. **Tag the same number and push it**: `git tag -a v<version> -m "screenstream
+3. **Tag the same number and push it**: `git tag -a v<version> -m "screenstream
    <version>"` and `git push origin v<version>`. That push is the one entry
    point. The workflow strips the leading `v`, so `v0.2.0` and `0.2.0` are the
    same version.
-3. **The draft opens first**: prepare checks the tag against `libs.versions.toml`
+4. **The draft opens first**: prepare checks the tag against `libs.versions.toml`
    and `client/pyproject.toml` and creates the GitHub release as a draft. A tag
    that matches neither fails before any upload, and leaves no published
    release.
-4. **The Maven job runs first**: `publish.sh` for `android-control-surface`, waits
+5. **The Maven job runs first**: `publish.sh` for `android-control-surface`, waits
    for `PUBLISHED`, then the same for `screenstream`, with `GRADLE_PUBLISH=1` so
    the bundle carries the Gradle `.module` beside the POM (six files per
    artifact). It needs the three required Maven secrets; without them the run
    stops at the check instead of uploading.
-5. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
+6. **Then PyPI**: the `pypi` job builds `client/` and uploads with trusted
    publishing. It waits for Maven on purpose, because a PyPI filename can never
    be replaced.
-6. **Then the APK**: the `apk` job signs with the release keystore and attaches
+7. **Then the APK**: the `apk` job signs with the release keystore and attaches
    `screenstream-<version>.apk` plus its `sha256` to the draft. It compares the
    signer with `release/keystore.sha256`, parses the built APK's badging with
    `aapt2` and fails on a wrong `versionName`/`versionCode`, and refuses an APK
    without the control provider: a tag whose APK has no control provider must
    fail.
-7. **The released APK runs**: the `emulator` job downloads the draft asset,
+8. **The released APK runs**: the `emulator` job downloads the draft asset,
    verifies its `sha256`, installs it fresh and updates over the previous
    published release, then proves `state=stopped`, `state=streaming`, one client
    frame and an `ffprobe`-readable MP4. A missing provider, a refused update or
    an empty MP4 fails the release before anything is published.
-8. **Attach everything**: the `assets` job puts both AARs (with sources and
+9. **Attach everything**: the `assets` job puts both AARs (with sources and
    javadoc), the client wheel and sdist, the APK, one
    `screenstream-<version>-checksums.txt` and a CycloneDX SBOM on the draft,
    attests the APK, AARs and wheel with `actions/attest-build-provenance`, and
    keeps the signed Maven bundles for 90 days. `gh attestation verify <file>
    --repo MBanucu/screenstream` checks a download.
-9. **Verify, then publish**: `verify` resolves both Maven coordinates and the
+10. **Verify, then publish**: `verify` resolves both Maven coordinates and the
    POM's dependency version, installs the published client from PyPI and runs its
    three scripts, downloads the APK to re-check its sha256, signer and badging,
    and verifies every attached asset against the combined checksum. Only when it
    succeeds does `publish-release` flip the draft to published. A failure at any
    stage names the stage and leaves the draft unpublished.
-10. **Re-running is safe**: an already-published Maven version prints
+11. **Re-running is safe**: an already-published Maven version prints
     `deployment: already-published` and uploads nothing, and the APK attach uses
     `--clobber`, so retrying a half of the release does not fail on what already
     succeeded.
