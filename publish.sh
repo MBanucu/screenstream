@@ -262,8 +262,32 @@ if [ -n "${GRADLE_PUBLISH:-}" ]; then
     if [ "$artifact_id" = screenstream ]; then
         tasks+=(":publishAllPublicationsToOutRepoRepository")
     fi
-    bash "$here/gradlew" --no-daemon --console=plain >/dev/null \
-        "${tasks[@]}" -Pversion="$version"
+    # 0.4.0's first Maven job died resolving AGP 9.5.2's tree with a repository
+    # 429, and a rerun of the same job passed. Retry only that and 503, at most
+    # three attempts with 10 s then 30 s between them; any other failure is
+    # raised on the first attempt. The retry wraps this Gradle invocation, never
+    # the portal upload below.
+    gradle_log=$out/gradle-$artifact_id.log
+    attempt=1
+    while :; do
+        if bash "$here/gradlew" --no-daemon --console=plain \
+                "${tasks[@]}" -Pversion="$version" >"$gradle_log" 2>&1; then
+            break
+        fi
+        limit=$(grep -oE 'status code (429|503)' "$gradle_log" | head -n 1 || true)
+        if [ -z "$limit" ] || [ "$attempt" -ge 3 ]; then
+            cat "$gradle_log" >&2
+            echo "$artifact_id $version: gradle failed${limit:+ on $limit} after $attempt attempt(s)" >&2
+            exit 1
+        fi
+        if [ "$attempt" -eq 1 ]; then backoff=10; else backoff=30; fi
+        echo "$artifact_id $version: gradle hit $limit; attempt $((attempt + 1)) of 3 in ${backoff}s"
+        sleep "$backoff"
+        attempt=$((attempt + 1))
+    done
+    # Printed before the signing and the upload so the log says whether the time
+    # went to resolving the Gradle graph or to Central's own sync.
+    cat "$gradle_log"
     src=$here/${artifact_id}/build/m2repo/${group//.//}/$artifact_id/$version
     if [ "$artifact_id" = screenstream ]; then
         src=$here/build/m2repo/${group//.//}/$artifact_id/$version

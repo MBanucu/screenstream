@@ -645,5 +645,71 @@ class MavenWaitBudgetTests(unittest.TestCase):
         self.assertIn("not a failed release", doc)
 
 
+GRADLE_JOBS = ("verify-only", "maven-central")
+
+
+class GradleDependencyCacheTests(unittest.TestCase):
+    """A cold Gradle resolve must not spend a release attempt (#95).
+
+    0.4.0's first ``publish to Maven Central`` attempt died with ``Received
+    status code 429`` while resolving AGP 9.5.2's tree on a fresh runner, and a
+    rerun passed. These are text checks on the workflow and ``publish.sh``: no
+    YAML parser, no Gradle, no network.
+    """
+
+    def test_every_job_that_runs_gradle_sets_up_its_cache(self):
+        for job in GRADLE_JOBS:
+            self.assertIn("gradle/actions/setup-gradle@v4", job_body(job),
+                          "%s resolves the AGP tree and needs a warm cache" % job)
+        for job in ("apk", "pypi", "emulator", "assets", "verify"):
+            self.assertNotIn("gradle/actions/setup-gradle", job_body(job),
+                             "%s does not run Gradle; build.sh is plain javac" % job)
+
+    def test_a_tag_run_only_reads_the_cache(self):
+        for job in GRADLE_JOBS:
+            self.assertIn("cache-read-only: ${{ github.ref_type == 'tag' }}",
+                          job_body(job))
+
+    def test_the_setup_precedes_the_gradle_invocation(self):
+        verify_only = job_body("verify-only")
+        self.assertLess(verify_only.index("gradle/actions/setup-gradle@v4"),
+                        verify_only.index("./gradlew"))
+        maven = job_body("maven-central")
+        self.assertLess(maven.index("gradle/actions/setup-gradle@v4"),
+                        maven.index("name: Publish"))
+
+    def test_the_gradle_resolve_retries_429_and_503_and_nothing_else(self):
+        script = publish_script()
+        start = script.index("gradle_log=$out/gradle-$artifact_id.log")
+        block = script[start:script.index('\n    cat "$gradle_log"', start)]
+        self.assertIn("attempt=1", block)
+        self.assertIn('[ "$attempt" -ge 3 ]', block, "the retry must be bounded")
+        self.assertIn("grep -oE 'status code (429|503)'", block,
+                      "only a repository limit is retried")
+        self.assertIn("backoff=10", block)
+        self.assertIn("backoff=30", block)
+        self.assertIn("exit 1", block, "any other failure is re-raised")
+        # Only the Gradle invocation is retried; the portal upload is not.
+        self.assertIn('bash "$here/gradlew"', block)
+        self.assertNotIn("publisher/upload", block)
+        self.assertNotIn("--upload", block)
+
+    def test_the_resolve_log_is_printed_before_the_publish_phases(self):
+        script = publish_script()
+        gradle = script.index("== $artifact_id $version: gradle ==")
+        signing = script.index("== $artifact_id $version: signing")
+        uploading = script.index("== $artifact_id $version: uploading ==")
+        self.assertLess(gradle, signing)
+        self.assertLess(signing, uploading)
+        self.assertLess(script.index('cat "$gradle_log"'), signing,
+                        "the resolve output must be visible before the publish")
+
+    def test_the_runbook_says_a_registry_limit_is_not_a_release_attempt(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("gradle/actions/setup-gradle", doc)
+        self.assertIn("429", doc)
+        self.assertIn("release attempt", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
