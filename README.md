@@ -28,9 +28,9 @@ One line per surface; each page starts from the same place.
 | The app | `bash build.sh apk && adb install -r out/screenstream-app.apk` |
 | The library | `implementation("io.github.mbanucu:screenstream:0.3.0")` |
 
-The version in these lines is bumped by the release script
-(`tools/release.sh`, [#68](https://github.com/MBanucu/screenstream/issues/68));
-[docs/README.md](docs/README.md) says which surfaces it covers.
+The version in these lines is bumped by `tools/release.sh`, which writes the
+same number into the catalog, the client and [docs/library.md](docs/library.md);
+`test/test_release_versions.py` fails if they drift.
 
 ## Where to go
 

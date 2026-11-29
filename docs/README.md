@@ -19,7 +19,7 @@ phone or an emulator, while the hosted workflows run them.
 | Control surface | `android-control-surface/` | [control-surface.md](control-surface.md) | `python3 -m unittest discover -s test -p 'test_control.py'` |
 | UI stream | `src/` + `app/` | [ui-stream.md](ui-stream.md) | `python3 -m unittest discover -s test -p 'test_ui*.py'` |
 | Limits | all | [limits.md](limits.md) | `python3 -m unittest discover -s test -p 'test_ui_docs.py'` |
-| Release | `ci/` | [release.md](release.md) | `python3 -m unittest discover -s test -p 'test_release_workflow.py'`<br>`python3 -m unittest discover -s test -p 'test_apk_gate.py'` |
+| Release | `ci/` | [release.md](release.md) | `python3 -m unittest discover -s test -p 'test_release_workflow.py'`<br>`python3 -m unittest discover -s test -p 'test_apk_gate.py'`<br>`python3 -m unittest discover -s test -p 'test_release_versions.py'` |
 | Termux build | `tools/` | [termux-build.md](termux-build.md) | `gradle --offline :android-control-surface:test` (on the phone) |
 
 ## Surfaces
@@ -54,12 +54,12 @@ go* table; a new page is added to both in the pull request that adds it.
 `test/test_docs_index.py` fails if a page is missing from either table, or if
 a relative link or heading anchor in the README or a page stops resolving.
 
-Install-line versions — the `0.3.0` in the front page's `implementation(...)`
-and in [library.md](library.md) — are the release script's job
-(`tools/release.sh`, tracked in
-[#68](https://github.com/MBanucu/screenstream/issues/68)). Until it lands, the
-manual checklist in [release.md](release.md) bumps them, and
-`test/test_client.py` keeps the catalog and the client agreeing.
+Install-line versions in the front page's `implementation(...)` and in
+[library.md](library.md) are bumped by `tools/release.sh`, which also writes the
+catalog and the client; `test/test_release_versions.py` fails when they drift,
+and `test/test_client.py` keeps the catalog and the client agreeing. The
+[release checklist](release.md#release-checklist) is the manual path for a
+maintainer who cannot run the script.
 
 ## See also
 
