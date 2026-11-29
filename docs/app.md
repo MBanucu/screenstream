@@ -257,13 +257,18 @@ adb shell content call --uri $AUTH --method ui_clear
 `max:i:<bytes>` (default 268435456) and `truncate:b:<true|false>`.
 `off:b:true` closes the files and leaves them; a second start without `truncate`
 returns the run already open, and `truncate` deletes the old run's files before
-starting at `n=1`. The directory is created owner-only, as private as external
-storage allows. One writer thread appends events with a flush per line and writes
-snapshots through a temporary and a rename, so the accessibility thread never
-waits for the disk; a killed process leaves a readable index and event log with
-at most one partial last line. `ui_start` can also start the recording with
-`--extra record:b:true`, `record_format:s:json`, `record_max:i:<bytes>` and
-`record_truncate:b:<true|false>`; `ui_stop` closes it.
+starting at `n=1`. The directory keeps the group bits it is created with
+(`0770`, group `ext_data_rw` on a device), because that is how `adb shell` and
+the harness pull the run. That is still private: from Android 11 the
+`Android/data/<package>` tree is per-app through the FUSE mount, so another app
+cannot read it whatever the directory mode says; only the app, root and the
+`ext_data_rw` shell group can. One writer thread appends events with a flush per
+line and writes snapshots through a temporary and a rename, so the accessibility
+thread never waits for the disk; a killed process leaves a readable index and
+event log with at most one partial last line. `ui_start` can also start the
+recording with `--extra record:b:true`, `record_format:s:json`,
+`record_max:i:<bytes>` and `record_truncate:b:<true|false>`; `ui_stop` closes
+it.
 
 ### The live UI stream on 7102
 
