@@ -2,6 +2,7 @@ package io.github.mbanucu.screenstream.ui;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,7 +54,17 @@ public final class UiControlProbe {
 
         Reply offStatus = call(methods, "ui_status", Args.EMPTY);
         eq(0, offStatus.code);
-        eq("ui=off\nrevision=0\nsnapshot_ns=0\nevents=0\nclients=0", offStatus.data);
+        eq("ui=off\nrevision=0\nsnapshot_ns=0\nevents=0\nclients=0\n"
+                + "ui_port=-\nui_clients=0\nui_dropped=0", offStatus.data);
+
+        // --- ui_start/ui_stop are refused while the service is off ----------
+        Reply offStart = call(methods, "ui_start", Args.EMPTY);
+        eq(400, offStart.code);
+        eq("state=failed\nwhy=accessibility off", offStart.data);
+        Reply offStop = call(methods, "ui_stop", Args.EMPTY);
+        eq(400, offStop.code);
+        eq("state=failed\nwhy=accessibility off", offStop.data);
+        check(UiServer.active() == null, "a refused start opened a server");
 
         // --- missing format means xml at the default path -------------------
         source.available = true;
@@ -231,10 +242,48 @@ public final class UiControlProbe {
         // --- ui_status is the cheap poll -----------------------------------
         Reply status = call(methods, "ui_status", Args.EMPTY);
         eq(0, status.code);
-        eq("ui=on\nrevision=41\nsnapshot_ns=97123456789012\nevents=512\nclients=0",
-                status.data);
+        eq("ui=on\nrevision=41\nsnapshot_ns=97123456789012\nevents=512\nclients=0\n"
+                + "ui_port=-\nui_clients=0\nui_dropped=0", status.data);
+
+        // --- ui_start binds 7102 by default and is idempotent --------------
+        eq(7102, UiServer.PORT);
+        // A fake 7101 listener stands in for the pixel stream: starting and
+        // stopping the UI server must not touch it.
+        try (ServerSocket pixel = new ServerSocket(0)) {
+            pixel.setReuseAddress(true);
+            // An ephemeral UI port keeps this hermetic even when 7102 is busy.
+            Reply started = call(methods, "ui_start",
+                    Args.builder().put("port", 0).build());
+            eq(0, started.code);
+            check(started.data.startsWith("state=ok\n"), "start did not say ok: " + started.data);
+            int uiPort = Integer.parseInt(field(started.data, "ui_port"));
+            check(uiPort > 0, "start did not bind a port: " + started.data);
+            eq("0", field(started.data, "ui_clients"));
+            eq("0", field(started.data, "ui_dropped"));
+            check(UiServer.activePort() == uiPort, "activePort disagrees with the reply");
+
+            Reply again = call(methods, "ui_start", Args.EMPTY);
+            eq(0, again.code);
+            eq(Integer.toString(uiPort), field(again.data, "ui_port"));
+
+            Reply running = call(methods, "ui_status", Args.EMPTY);
+            eq(Integer.toString(uiPort), field(running.data, "ui_port"));
+            eq("0", field(running.data, "clients"));
+
+            Reply stopped = call(methods, "ui_stop", Args.EMPTY);
+            eq(0, stopped.code);
+            eq("-", field(stopped.data, "ui_port"));
+            eq("0", field(stopped.data, "ui_clients"));
+            Reply stoppedAgain = call(methods, "ui_stop", Args.EMPTY);
+            eq(0, stoppedAgain.code);
+            eq(stopped.data, stoppedAgain.data);
+            check(UiServer.active() == null, "a stopped server is still active");
+            check(!pixel.isClosed(), "stopping the UI stream closed the fake pixel listener");
+            check(pixel.getLocalPort() > 0, "the fake pixel listener lost its port");
+        }
 
         System.out.println("ui control: one-shot snapshots, events and atomic writes checked");
+        System.out.println("ui control: start/stop idempotence, refusal and pixel isolation checked");
     }
 
     private static Reply call(UiMethods methods, String method, Args args) {
@@ -332,6 +381,11 @@ public final class UiControlProbe {
         @Override
         public List<UiEvent> events(int limit, boolean since, long revision) {
             return ring.recent(limit, since, revision);
+        }
+
+        @Override
+        public UiEventRing ring() {
+            return ring;
         }
     }
 

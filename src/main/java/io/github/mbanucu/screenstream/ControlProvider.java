@@ -14,6 +14,7 @@ import io.github.mbanucu.control.Args;
 import io.github.mbanucu.control.Reply;
 import io.github.mbanucu.screenstream.ui.UI;
 import io.github.mbanucu.screenstream.ui.UiEvent;
+import io.github.mbanucu.screenstream.ui.UiEventRing;
 import io.github.mbanucu.screenstream.ui.UiMethods;
 import io.github.mbanucu.screenstream.ui.UiSnapshot;
 
@@ -58,12 +59,14 @@ import io.github.mbanucu.screenstream.ui.UiSnapshot;
  * device that would record a black frame instead of guessing.
  *
  * <p>The methods are {@code status}, {@code grant}, {@code start}, {@code stop},
- * {@code record}, {@code recording}, and the UI trio {@code ui}, {@code
- * ui_events} and {@code ui_status}. The UI methods never enable the
- * accessibility service: with it off, {@code ui} says {@code state=failed} and
- * {@code why=accessibility off}. {@code ui} writes the snapshot to a file and
+ * {@code record}, {@code recording}, and the UI set {@code ui}, {@code
+ * ui_events}, {@code ui_status}, {@code ui_start} and {@code ui_stop}. The UI
+ * methods never enable the accessibility service: with it off, {@code ui} says
+ * {@code state=failed} and {@code why=accessibility off}, and so do {@code
+ * ui_start}/{@code ui_stop}. {@code ui} writes the snapshot to a file and
  * replies with its path, because the reply grammar cannot carry multi-line XML;
- * {@code ui_events} serves at most the last 512 events, newest last.
+ * {@code ui_events} serves at most the last 512 events, newest last;
+ * {@code ui_start} opens the live snapshots-and-events port, 7102 by default.
  * {@code grant} changes nothing: the app-op is set by adb, not by an app that
  * has no shell identity.
  *
@@ -97,7 +100,7 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
 
     @Override
     protected String usage() {
-        return "status, grant, start, stop, record, recording, ui, ui_events or ui_status";
+        return "status, grant, start, stop, record, recording, ui, ui_events, ui_status, ui_start or ui_stop";
     }
 
     @Override
@@ -132,6 +135,8 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
             case "ui":
             case "ui_events":
             case "ui_status":
+            case "ui_start":
+            case "ui_stop":
                 return ui().handle(method, extras);
             default:
                 // The base turns null into the same 400 unknown-method sentence
@@ -168,6 +173,11 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
         @Override
         public List<UiEvent> events(int limit, boolean since, long revision) {
             return UI.events().recent(limit, since, revision);
+        }
+
+        @Override
+        public UiEventRing ring() {
+            return UI.events();
         }
     };
 
