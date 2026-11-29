@@ -50,7 +50,7 @@ public final class UiSequenceRunner {
         String swipe(int x1, int y1, int x2, int y2, int ms);
 
         /** Text into the focused editable field; null on success. */
-        String text(String value);
+        String typeText(String value);
 
         String back();
 
@@ -157,7 +157,7 @@ public final class UiSequenceRunner {
                 return tapOn(UiSelector.of("text", step.arg(0)),
                         step.timeout(1, UiInstruction.DEFAULT_TAP_MS), true);
             case "text":
-                return driver.text(step.arg(0));
+                return driver.typeText(step.arg(0));
             case "back":
                 return driver.back();
             case "home":

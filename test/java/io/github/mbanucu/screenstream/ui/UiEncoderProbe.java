@@ -115,6 +115,12 @@ public final class UiEncoderProbe {
         check(json.contains("\"revision\":41"), "json revision missing");
         check(json.contains("\"device_ns\":97123456789012"), "json device_ns missing");
         check(json.contains("\"format\":\"json\""), "json format missing");
+        // The id is the field a String-returning getter used to capture; it must
+        // reach the bytes as the resource id, not as a gesture result.
+        check(xml.contains("resource-id=\"com.example:id/title\""),
+                "xml dropped the resource id");
+        check(json.contains("\"id\":\"com.example:id/title\""),
+                "json dropped the resource id");
         check(!text.contains("hunter2"), "text rendered a password");
         check(!text.contains("secret description"), "text rendered a password description");
         check(text.equals("Tom & Jerry <3 \"quoted\" 'single'\nSearch\n"

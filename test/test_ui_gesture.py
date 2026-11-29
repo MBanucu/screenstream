@@ -86,6 +86,42 @@ class UiGestureTests(unittest.TestCase):
                          self.summary["parser_quoted"])
         self.assertGreaterEqual(int(self.summary["parser_refusals"]), 16)
 
+    def test_the_read_side_text_helper_has_no_gesture_overload(self):
+        """The id copy must stay a read, not an ACTION_SET_TEXT.
+
+        ``UiService.node()`` copies a node's id with
+        ``text(node.getViewIdResourceName())``. That getter returns ``String``,
+        while ``getText()``, ``getClassName()`` and the others return
+        ``CharSequence``. A gesture method ``String text(String)`` beside the
+        read helper ``text(CharSequence)`` therefore wins the id call by
+        overload resolution: every read would dispatch an accessibility action
+        and the id would become the gesture's failure sentence. Keep ``text``
+        reserved for the read side and type through ``typeText``.
+        """
+        source = (UI_SOURCES / "UiService.java").read_text(encoding="utf-8")
+        self.assertNotRegex(
+            source,
+            r"\bString\s+text\s*\(\s*(?:final\s+)?String\b",
+            "UiService declares a String text(String) overload; "
+            "getViewIdResourceName() returns String, so it would capture the "
+            "id mapping and dispatch ACTION_SET_TEXT during a read")
+        self.assertRegex(source,
+                         r"\bstatic\s+String\s+text\s*\(\s*CharSequence\b")
+        self.assertIn("text(node.getViewIdResourceName())", source)
+        self.assertIn("String typeText(String value)", source)
+
+    def test_the_text_instruction_types_through_the_renamed_method(self):
+        runner = (UI_SOURCES / "UiSequenceRunner.java").read_text(encoding="utf-8")
+        service = (UI_SOURCES / "UiService.java").read_text(encoding="utf-8")
+        # The wire and the grammar still say "text"; only the internal gesture
+        # method moved out of the read helper's name.
+        self.assertIn('case "text":', runner)
+        self.assertIn("driver.typeText(step.arg(0))", runner)
+        self.assertNotIn("driver.text(", runner)
+        self.assertIn("return UiService.this.typeText(value);", service)
+        self.assertEqual("Alice", self.summary["typed_text"])
+        self.assertEqual("1", self.summary["typed_count"])
+
     def test_one_selector_is_several_matchers_on_one_node(self):
         self.assertEqual("yes", self.summary["selector_same_node"])
         self.assertEqual("yes", self.summary["selector_full_id"])
