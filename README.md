@@ -26,7 +26,7 @@ One line per surface; each page starts from the same place.
 |---|---|
 | Python client | `pip install screenstream-client` |
 | The app | `bash build.sh apk && adb install -r out/screenstream-app.apk` |
-| The library | `implementation("io.github.mbanucu:screenstream:0.2.0")` |
+| The library | `implementation("io.github.mbanucu:screenstream:0.3.0")` |
 
 ## Where to go
 

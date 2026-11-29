@@ -17,17 +17,17 @@ consumer adds **no declarations of its own** — the permissions, the service an
 the activity all come with the dependency.
 
 ```bash
-bash build.sh    # out/screenstream-0.2.0.aar (+ .jar, sources, javadoc, .pom)
-                 # and the dependency, out/android-control-surface-0.2.0.*
+bash build.sh    # out/screenstream-0.3.0.aar (+ .jar, sources, javadoc, .pom)
+                 # and the dependency, out/android-control-surface-0.3.0.*
 ```
 
 ```kotlin
 // build.gradle.kts of the consuming app
 android { ... }
 dependencies {
-    implementation(files("libs/screenstream-0.2.0.aar"))
+    implementation(files("libs/screenstream-0.3.0.aar"))
     // or from Maven Central, which resolves the AAR on its own since 0.2.0:
-    //   implementation("io.github.mbanucu:screenstream:0.2.0")
+    //   implementation("io.github.mbanucu:screenstream:0.3.0")
 }
 ```
 
@@ -122,7 +122,7 @@ app gets the same gate and reply format without copying screenstream's provider:
 
 ```kotlin
 dependencies {
-    implementation("io.github.mbanucu:android-control-surface:0.2.0")
+    implementation("io.github.mbanucu:android-control-surface:0.3.0")
     // or, from a checkout, build it with: bash build.sh control-surface
 }
 ```
@@ -240,9 +240,10 @@ the Gradle layout instead, so the bundle carries the `.module` as a fifth artifa
 `GRADLE_PUBLISH=1 VERSION=0.2.0 bash publish.sh --upload`, which runs
 `publishAllPublicationsToOutRepoRepository` and signs what Gradle wrote. Both
 releases verify against the key below; 0.2.0 does not change the API.
-`android-control-surface` has **not** been published yet: the module builds, its
-tests run, `publish.sh` can assemble and sign it, and this change deliberately
-stops there. `publishToMavenLocal` is enough to try a consumer against it.
+`android-control-surface` 0.2.0 was published on 2026-11-24 through the same
+`ARTIFACT=android-control-surface` path; the release workflow publishes it first
+and waits for `PUBLISHED` before uploading `screenstream`, because the root POM
+names it. Every release since publishes both numbers together.
 
 The token is read from `CENTRAL_USERNAME`/`CENTRAL_PASSWORD` if they are set, and
 otherwise from the `central` server in `~/.m2/settings.xml` — the same place a
