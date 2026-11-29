@@ -6,12 +6,17 @@ real TCP connection produces by accident - a frame split across reads, two
 frames in one read, a header that stops halfway - are deterministic here.
 """
 
+import importlib.util
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -187,6 +192,87 @@ class VersionTests(unittest.TestCase):
     def test_header_is_the_documented_size(self):
         self.assertEqual(40, client.HEADER.size)
         self.assertEqual(36, client.LEGACY_HEADER.size)
+
+
+class PackagingTests(unittest.TestCase):
+    """The archives are what a user receives: both must carry the GPL text.
+
+    ``build`` is not a runtime dependency of the client, so this skips with a
+    reason on a machine that has not installed it; CI installs it before the
+    host-side tests so the assertion actually runs there.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        missing = [name for name in ("build", "setuptools")
+                   if importlib.util.find_spec(name) is None]
+        if missing:
+            raise unittest.SkipTest(
+                "the packaging test needs " + " and ".join(missing)
+                + " (python3 -m pip install build setuptools)")
+        cls.tmp = tempfile.TemporaryDirectory(prefix="screenstream-client-dist-")
+        base = Path(cls.tmp.name)
+        # Build a copy: setuptools leaves build/ and *.egg-info beside the
+        # project, and a test should not dirty the checkout it runs in.
+        source = base / "client"
+        shutil.copytree(ROOT / "client", source,
+                        ignore=shutil.ignore_patterns("build", "dist",
+                                                      "*.egg-info", "__pycache__"))
+        cls.dist = base / "dist"
+        built = subprocess.run(
+            [sys.executable, "-m", "build", "--no-isolation",
+             "--outdir", str(cls.dist), str(source)],
+            capture_output=True, text=True)
+        if built.returncode != 0:
+            raise AssertionError("python3 -m build failed:\n"
+                                 + built.stdout + built.stderr)
+        cls.wheels = sorted(cls.dist.glob("*.whl"))
+        cls.sdists = sorted(cls.dist.glob("*.tar.gz"))
+        cls.licence = (ROOT / "LICENSE").read_bytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "tmp"):
+            cls.tmp.cleanup()
+
+    def test_client_licence_is_the_repository_licence(self):
+        # A copy, not a symlink or a path outside the project: PEP 639 forbids
+        # the latter, and a copy that drifts is worse than no copy.
+        shipped = (ROOT / "client" / "LICENSE").read_bytes()
+        self.assertEqual(self.licence, shipped,
+                         "client/LICENSE must be a byte copy of the repository LICENSE")
+
+    def test_the_wheel_carries_the_licence(self):
+        self.assertEqual(1, len(self.wheels),
+                         "expected one wheel, found " + repr(self.wheels))
+        with zipfile.ZipFile(self.wheels[0]) as wheel:
+            names = wheel.namelist()
+            licences = [name for name in names
+                        if name.endswith("/licenses/LICENSE")]
+            self.assertEqual(1, len(licences),
+                             "the wheel has no .dist-info/licenses/LICENSE:\n"
+                             + "\n".join(names))
+            self.assertEqual(self.licence, wheel.read(licences[0]))
+            metadata = wheel.read(
+                next(name for name in names
+                     if name.endswith(".dist-info/METADATA"))).decode("utf-8")
+        self.assertIn("License-Expression: GPL-3.0-or-later", metadata)
+        self.assertIn("License-File: LICENSE", metadata)
+
+    def test_the_sdist_carries_the_licence(self):
+        self.assertEqual(1, len(self.sdists),
+                         "expected one sdist, found " + repr(self.sdists))
+        with tarfile.open(self.sdists[0]) as sdist:
+            names = sdist.getnames()
+            licences = [name for name in names if name.endswith("/LICENSE")]
+            self.assertEqual(1, len(licences),
+                             "the sdist has no LICENSE:\n" + "\n".join(names))
+            self.assertEqual(self.licence, sdist.extractfile(licences[0]).read())
+            info_name = next(name for name in names
+                             if name.endswith("/PKG-INFO"))
+            metadata = sdist.extractfile(info_name).read().decode("utf-8")
+        self.assertIn("License-Expression: GPL-3.0-or-later", metadata)
+        self.assertIn("License-File: LICENSE", metadata)
 
 
 if __name__ == "__main__":

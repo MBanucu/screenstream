@@ -16,6 +16,11 @@ description = "Read the screenstream app's raw RGBA frames and encoded fragmente
 readme = "README.md"
 requires-python = ">=3.9"
 license = "GPL-3.0-or-later"
+# The default globs are relative to this directory, and the repository's only
+# licence file is one level up, outside the project. PEP 639 forbids a path
+# outside the project, so client/LICENSE is a copy and this names it explicitly
+# rather than trusting setuptools' defaults to keep shipping it.
+license-files = ["LICENSE"]
 authors = [{ name = "MBanucu" }]
 keywords = ["screen", "android", "streaming", "rgba", "fmp4", "testing"]
 classifiers = [

@@ -128,7 +128,9 @@ work.
 
 One number, one tag, and Maven before PyPI. The client wheel carries all three
 console scripts -- `screenstream-stream`, `screenstream-fmp4` and
-`screenstream-ui` -- and CI checks that each one starts:
+`screenstream-ui` -- and, like the sdist, the GPL text from `client/LICENSE`; CI
+checks that each script starts and the host-side tests check the licence is in
+both archives:
 
 1. **Bump the version** in `gradle/libs.versions.toml` (`projectVersion`) and in
    `client/pyproject.toml`. They must agree; `test/test_client.py` fails if they
