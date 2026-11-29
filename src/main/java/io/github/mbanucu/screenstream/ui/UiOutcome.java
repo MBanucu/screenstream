@@ -6,9 +6,9 @@ package io.github.mbanucu.screenstream.ui;
  * <p>The code is the capture app's result code: {@code 0} for the end of the
  * script, {@code 1} for a step that failed, {@code 2} for a script that could
  * not be read or a sequence that was already running. The instruction that
- * stopped the run is kept as it was written, and a failed step carries the
- * snapshot that was read when it failed: that revision is the screen a caller
- * can pull or compare against.
+ * stopped the run, or the one the parser rejected, is kept as it was written,
+ * and a failed step carries the snapshot that was read when it failed: that
+ * revision is the screen a caller can pull or compare against.
  *
  * <p>This is plain data so {@link UiMethods} can format a reply and a test can
  * assert one without a device.
@@ -24,13 +24,13 @@ public final class UiOutcome {
     public static final int REFUSED = 2;
 
     public final int code;
-    /** The 1-based instruction number, or 0 when no instruction ran. */
+    /** The 1-based instruction that failed or was rejected, or 0 where none did. */
     public final int step;
-    /** How many instructions were attempted. */
+    /** How many instructions were attempted; for a refused script, how many it holds. */
     public final int steps;
-    /** The instruction that stopped the run, or "" when none did. */
+    /** The instruction that failed or was rejected, or "" when none did. */
     public final String instruction;
-    /** Why it stopped, or "" for the end of the script. */
+    /** Why it stopped or was refused, or "" for the end of the script. */
     public final String why;
     /** The revision read at the end, or at the failure; 0 when none was read. */
     public final long revision;
@@ -63,6 +63,14 @@ public final class UiOutcome {
     /** The script could not be read; no instruction ran. */
     public static UiOutcome refused(String why) {
         return new UiOutcome(REFUSED, 0, 0, "", why, 0, 0);
+    }
+
+    /**
+     * The parser rejected an instruction; {@code step} names it and
+     * {@code steps} is how many the script holds, because nothing ran.
+     */
+    public static UiOutcome refused(int step, int steps, String instruction, String why) {
+        return new UiOutcome(REFUSED, step, steps, instruction, why, 0, 0);
     }
 
     /** A sequence is already running; this one did not start. */

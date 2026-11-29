@@ -22,9 +22,10 @@ import io.github.mbanucu.control.Reply;
  * <p>It checks the instruction and selector grammar the capture app's
  * {@code Sequence.java} defines, then runs scripts against a fake driver: the
  * dispatch order, the centre of a node, a refused coordinate, a failed
- * instruction with its snapshot revision, the one-sequence-at-a-time rule and
- * the control replies. It also writes real {@code actions.jsonl} lines through
- * {@link UiMethods}, which the Python test parses.
+ * instruction with its snapshot revision, a script the parser rejects before
+ * anything runs, the one-sequence-at-a-time rule and the control replies. It
+ * also writes real {@code actions.jsonl} lines through {@link UiMethods}, which
+ * the Python test parses.
  *
  * <p>No Android type is touched: {@link UiService} is the only class that knows
  * {@code dispatchGesture}, and the device half is left to a phone run.
@@ -83,21 +84,22 @@ public final class UiGestureProbe {
 
         refuses("", "no script");
         refuses("  ; ", "no instructions");
-        refuses("tap 1 2; text \"unclosed", "2: an unclosed quote");
-        refuses("dance", "1: no instruction called dance");
-        refuses("tap 1", "1: tap takes 2 arguments, not 1");
-        refuses("tap x 2", "1: tap wants a number, not x");
-        refuses("swipe 1 2 3", "1: swipe takes 4 to 5 arguments, not 3");
-        refuses("swipe 1 2 3 4 6000", "1: swipe wants ms of 1 to 5000, not 6000");
-        refuses("tap-id", "1: tap-id takes 1 to 2 arguments, not 0");
-        refuses("wait", "1: wait takes 1 to 2 arguments, not 0");
-        refuses("wait foo", "1: foo is no matcher");
-        refuses("wait colour=red", "1: no matcher called colour");
-        refuses("wait text=x 0", "1: wait wants a timeout of 1 to 60000, not 0");
-        refuses("expect", "1: expect takes 1 arguments, not 0");
-        refuses("back now", "1: back takes 0 arguments, not 1");
-        refuses("wait-change 0", "1: wait-change wants a timeout of 1 to 60000, not 0");
-        refuses("wait-quiet", "1: wait-quiet takes 1 to 2 arguments, not 0");
+        refuses("tap 1 2; text \"unclosed", "an unclosed quote");
+        refuses("dance", "no instruction called dance");
+        refuses("tap 1", "tap takes 2 arguments, not 1");
+        refuses("tap x 2", "tap wants a number, not x");
+        refuses("swipe 1 2 3", "swipe takes 4 to 5 arguments, not 3");
+        refuses("swipe 1 2 3 4 6000", "swipe wants ms of 1 to 5000, not 6000");
+        refuses("tap-id", "tap-id takes 1 to 2 arguments, not 0");
+        refuses("wait", "wait takes 1 to 2 arguments, not 0");
+        refuses("wait foo", "foo is no matcher");
+        refuses("wait colour=red", "no matcher called colour");
+        refuses("wait text=x 0", "wait wants a timeout of 1 to 60000, not 0");
+        refuses("expect", "expect takes 1 arguments, not 0");
+        refuses("back now", "back takes 0 arguments, not 1");
+        refuses("wait-change 0", "wait-change wants a timeout of 1 to 60000, not 0");
+        refuses("wait-quiet", "wait-quiet takes 1 to 2 arguments, not 0");
+        refusesAt("back; back; wait 1000", 3, 3, "wait 1000", "1000 is no matcher");
         note("parser_refusals", refusals);
     }
 
@@ -107,6 +109,24 @@ public final class UiGestureProbe {
         } catch (IllegalArgumentException refused) {
             check(refused.getMessage() != null && refused.getMessage().contains(fragment),
                     "wrong refusal for \"" + script + "\": " + refused.getMessage());
+            refusals++;
+            return;
+        }
+        throw new AssertionError("accepted a script the capture app refuses: " + script);
+    }
+
+    /** A refusal names the instruction without repeating its number in the why. */
+    private static void refusesAt(String script, int step, int steps, String instruction,
+            String why) {
+        try {
+            UiSequence.parse(script);
+        } catch (UiSequence.Refusal refused) {
+            eq(step, refused.step);
+            eq(steps, refused.steps);
+            eq(instruction, refused.instruction);
+            eq(why, refused.getMessage());
+            check(!refused.getMessage().startsWith(step + ": "),
+                    "the why repeats the step number: " + refused.getMessage());
             refusals++;
             return;
         }
@@ -373,6 +393,26 @@ public final class UiGestureProbe {
         check(script.data.contains("instruction=expect text=Missing"), script.data);
         check(script.data.contains("revision=41"), script.data);
         note("ui_sequence_fail", script.data.replace("\n", " | "));
+
+        // --- a refused script names the instruction it could not parse -----
+        int strokesBeforeRefusal = driver.strokes.size();
+        int backsBeforeRefusal = driver.backs;
+        Reply refusedScript = call(methods, "ui_sequence", Args.builder()
+                .put("script", "tap 10 20; wait 1000; tap 30 40; back").build());
+        eq(400, refusedScript.code);
+        check(refusedScript.data.contains("result=2"), refusedScript.data);
+        check(refusedScript.data.contains("state=failed"), refusedScript.data);
+        check(refusedScript.data.contains("step=2\n"), refusedScript.data);
+        check(refusedScript.data.contains("steps=4\n"), refusedScript.data);
+        check(refusedScript.data.contains("instruction=wait 1000\n"), refusedScript.data);
+        check(refusedScript.data.contains("why=1000 is no matcher\n"), refusedScript.data);
+        check(refusedScript.data.contains("revision=0"), refusedScript.data);
+        check(driver.strokes.size() == strokesBeforeRefusal,
+                "a refused script dispatched a tap");
+        check(driver.backs == backsBeforeRefusal, "a refused script dispatched back");
+        note("parse_fail_reply", refusedScript.data.replace("\n", " | "));
+        note("parse_fail_dispatched", driver.strokes.size() - strokesBeforeRefusal
+                + driver.backs - backsBeforeRefusal);
 
         source.available = false;
         Reply off = call(methods, "ui_tap",

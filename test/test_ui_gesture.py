@@ -4,10 +4,11 @@
 No phone and no Android: the parser, the selector match, the sequence loop and
 the serialising gate are plain ``java.*``, so a Java probe runs scripts against a
 fake tree and clock. The probe checks the grammar against the capture app's
-cases, a refused coordinate, a failed instruction and its revision, the
-one-at-a-time rules, and the ``ui_tap``/``ui_swipe``/``ui_sequence`` replies;
-this file parses the ``actions.jsonl`` it leaves behind and the summary, so the
-JSON row is checked by a consumer and not only by the Java writer.
+cases, a refused coordinate, a failed instruction and its revision, a script the
+parser rejects before anything runs, the one-at-a-time rules, and the
+``ui_tap``/``ui_swipe``/``ui_sequence`` replies; this file parses the
+``actions.jsonl`` it leaves behind and the summary, so the JSON row is checked by
+a consumer and not only by the Java writer.
 """
 
 import json
@@ -172,6 +173,18 @@ class UiGestureTests(unittest.TestCase):
         self.assertIn("step=2", self.summary["ui_sequence_fail"])
         self.assertIn("instruction=expect text=Missing",
                       self.summary["ui_sequence_fail"])
+
+    def test_a_rejected_script_names_the_instruction_it_could_not_parse(self):
+        reply = self.summary["parse_fail_reply"]
+        self.assertIn("result=2", reply)
+        self.assertIn("state=failed", reply)
+        self.assertIn("step=2", reply)
+        self.assertIn("steps=4", reply)
+        self.assertIn("instruction=wait 1000", reply)
+        self.assertIn("why=1000 is no matcher", reply)
+        self.assertIn("revision=0", reply)
+        self.assertEqual("0", self.summary["parse_fail_dispatched"],
+                         "a refused script dispatched an instruction")
 
     def test_actions_jsonl_is_one_four_key_object_per_instruction(self):
         directory = Path(self.summary["actions_dir"])

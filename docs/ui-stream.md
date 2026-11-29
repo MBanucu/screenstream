@@ -198,9 +198,9 @@ the XML rendering writes it). Terms are space-separated, so a selector is quoted
 as one argument: `wait "id=card_name text=hotel" 3000`. The selector operators
 `scroll-top`, `scroll-to`, `tap-scroll` and `read` from the capture app are
 **not** implemented; a script that uses one is refused with the instruction
-number and `no instruction called ...`, before any gesture runs. `keyboard-off`
-is not implemented either; `back` is the action the platform gives when the
-keyboard consumes it.
+reported in `step` and `no instruction called ...` in `why`, before any gesture
+runs. `keyboard-off` is not implemented either; `back` is the action the
+platform gives when the keyboard consumes it.
 
 Three matchers are read from the modelled tree rather than the raw dump the
 capture app searches: `contains=` looks at the node's text or content
@@ -235,18 +235,21 @@ capture app's: `0` for the end of the script, `1` for a failed instruction, `2`
 for a script that could not be read, a sequence already running, or the service
 being off. A failed instruction names its 1-based `step`, its `instruction` as
 written, a one-line `why`, and the `revision` and `device_ns` of the snapshot
-read at the failure. On success those instruction fields are empty and the
-revision is the screen after the last step.
+read at the failure. A refused script reports the instruction the parser
+rejected in `step` and the whole script's instruction count in `steps` (nothing
+was dispatched), with the parser's sentence in `why` and `revision`/`device_ns`
+at 0. On success those instruction fields are empty and the revision is the
+screen after the last step.
 
 | field | meaning |
 |---|---|
 | `result` | `0` done, `1` a step failed, `2` refused |
 | `state` | `ok` or `failed` |
-| `step` | the instruction that stopped the run, 1-based; `0` on success |
-| `steps` | how many instructions were attempted |
+| `step` | the instruction that stopped the run or was rejected, 1-based; `0` on success |
+| `steps` | how many instructions were attempted, or for a refused script how many it holds |
 | `instruction` | that instruction as written; empty on success |
-| `why` | why it stopped; empty on success |
-| `revision`, `device_ns` | the snapshot read at the end or at the failure |
+| `why` | why it stopped or was refused; empty on success |
+| `revision`, `device_ns` | the snapshot read at the end or at the failure; `0` for a refusal |
 
 Every instruction is stamped on the snapshot clock (`device_ns`, from
 `elapsedRealtimeNanos`) and appended to `actions.jsonl` in the UI directory as

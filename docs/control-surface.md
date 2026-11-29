@@ -224,7 +224,10 @@ accessibility grant; with the service off they answer `result=2` and
 `0` done, `1` a step failed, `2` refused (bad script, a sequence already running,
 or the service off). A failed step reports its 1-based `step`, the `instruction`
 as written, a one-line `why`, and the `revision`/`device_ns` read at the failure;
-on success those instruction fields are empty. The grammar, selectors, the
+a script the parser refuses reports the rejected instruction in `step`, the
+script's instruction count in `steps`, and dispatches nothing, leaving
+`revision`/`device_ns` at 0. On success those instruction fields are empty. The
+grammar, selectors, the
 per-gesture bound and the no-retry rule are in
 [ui-stream.md](ui-stream.md#gestures). Every instruction is also appended to
 `<files>/ui/actions.jsonl` (one object with `start_ns`, `end_ns`, `kind`,
