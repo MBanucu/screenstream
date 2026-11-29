@@ -190,5 +190,66 @@ class TagProvenanceTests(unittest.TestCase):
         self.assertIn("v0.2.1", doc)
 
 
+MAVEN_VERIFY_STEP = "The Maven artifacts are resolvable"
+CLIENT_VERIFY_STEP = "The published client installs and runs"
+APK_VERIFY_STEP = "The downloaded APK verifies"
+
+
+class FetchBackVerificationTests(unittest.TestCase):
+    """The verify job reads back what the registries and release serve (#63)."""
+
+    def test_maven_coordinates_and_the_dependency_version_are_resolved(self):
+        body = step_body(MAVEN_VERIFY_STEP)
+        self.assertIn("https://repo1.maven.org/maven2/io/github/mbanucu", body)
+        self.assertIn("maven-metadata.xml", body)
+        for name in ("android-control-surface", "screenstream"):
+            self.assertIn(name, body)
+        for suffix in (".aar", ".pom", "-sources.jar", "-javadoc.jar"):
+            self.assertIn('"$artifact-$version%s"' % suffix, body)
+        self.assertIn("check_pom.py", body)
+        self.assertIn("the POM names android-control-surface", body)
+        self.assertIn('return 1', body)  # a bounded retry, then a real failure
+        self.assertIn("GITHUB_STEP_SUMMARY", body)
+
+    def test_the_client_is_downloaded_installed_and_every_script_runs(self):
+        body = step_body(CLIENT_VERIFY_STEP)
+        self.assertIn("pip\" download --quiet --no-deps", body)
+        self.assertIn("screenstream-client==$version", body)
+        self.assertIn('python3 -m venv "$venv"', body)
+        for command in ("screenstream-stream", "screenstream-fmp4", "screenstream-ui"):
+            self.assertIn(command, body)
+        self.assertIn("--help", body)
+        self.assertIn("GITHUB_STEP_SUMMARY", body)
+
+    def test_the_downloaded_apk_checks_its_checksum_and_manifest(self):
+        body = step_body(APK_VERIFY_STEP)
+        self.assertIn('gh release download "$tag"', body)
+        self.assertIn("--pattern \"screenstream-$version.apk*\"", body)
+        self.assertIn('sha256sum -c "screenstream-$version.apk.sha256"', body)
+        self.assertIn("apksigner verify --print-certs", body)
+        self.assertIn("release/keystore.sha256", body)
+        self.assertIn("aapt2 dump badging", body)
+        self.assertIn("versionName", body)
+        self.assertIn("ControlProvider", body)
+        self.assertIn("GITHUB_STEP_SUMMARY", body)
+
+    def test_verification_runs_after_the_apk_and_before_publication(self):
+        text = workflow()
+        apk = text.index("  apk:\n")
+        verify = text.index("  verify:\n")
+        publish = text.index("  publish-release:\n")
+        self.assertLess(apk, verify)
+        self.assertLess(verify, publish)
+        verify_start = text.index("  verify:\n")
+        publish_start = text.index("  publish-release:\n")
+        for step in (MAVEN_VERIFY_STEP, CLIENT_VERIFY_STEP, APK_VERIFY_STEP):
+            at = text.index("\n      - name: " + step + "\n")
+            self.assertGreater(at, verify_start)
+            self.assertLess(at, publish_start)
+
+    def test_the_verify_job_is_bounded_for_the_retries(self):
+        self.assertRegex(job_body("verify"), r"(?m)^    timeout-minutes: (1[5-9]|[2-9][0-9])$")
+
+
 if __name__ == "__main__":
     unittest.main()
