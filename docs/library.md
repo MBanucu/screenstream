@@ -62,7 +62,7 @@ ScreenStream.record(new File(dir, "run.mp4"));
 ScreenStream.recording();          // is a file being written?
 ScreenStream.recordedFrames();
 ScreenStream.recordedMilliseconds();
-ScreenStream.stopRecording();      // finalises the file; the index is written here
+ScreenStream.stopRecording();      // finishes the last fragment and the sidecar
 ```
 
 A screen that is *not changing* is the last frame the source sent, still on the

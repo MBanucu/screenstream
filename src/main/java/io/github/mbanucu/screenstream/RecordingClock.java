@@ -6,7 +6,7 @@ package io.github.mbanucu.screenstream;
  * <p>A recording is fed the stream's own device timestamps, and the file starts
  * at its first encoded frame rather than at zero on the device clock. This keeps
  * that shift in one place: {@link #baseFor(long)} returns the presentation time
- * to queue for one frame, {@link #wrote(long)} counts the sample the muxer
+ * to queue for one frame, {@link #wrote(long)} counts the sample the file
  * actually accepted, and {@link #baseUs()} is the device time the file's zero
  * maps to - or -1 until a frame has been taken.
  *
@@ -24,7 +24,7 @@ final class RecordingClock {
      * Returns the presentation time for one frame on the device clock.
      *
      * <p>The first call fixes file zero; later ones shift by it. A timestamp
-     * that goes backwards is clamped to zero rather than giving the muxer a
+     * that goes backwards is clamped to zero rather than giving the track a
      * negative PTS.
      */
     long baseFor(long timestampNs) {
@@ -35,7 +35,7 @@ final class RecordingClock {
         return Math.max(0, us - baseUs);
     }
 
-    /** Counts one sample written to the muxer and remembers its file time. */
+    /** Counts one sample written to the file and remembers its file time. */
     void wrote(long presentationTimeUs) {
         frames++;
         lastUs = presentationTimeUs;
