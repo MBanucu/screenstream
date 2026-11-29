@@ -36,6 +36,15 @@ once it is granted the app serves the screen and records it until the capture is
 stopped, from the notification, from the UI, with `--ez stop true`, or by
 force-stopping the app.
 
+The same screen has a **UI stream (accessibility)** row for the separate
+accessibility grant, which the app does not own: it shows `off`, or `on (test
+phone only; see the docs)` when the system has bound the service, and its
+**Accessibility settings** button opens `Settings.ACTION_ACCESSIBILITY_SETTINGS`
+with no data and no component, so a person lands on the system's screen. The row
+reads the state from `AccessibilityManager` and never writes the secure setting,
+enables nothing and adds no permission; the line beside it is the standing grant
+in one sentence, and [ui-stream.md](ui-stream.md) is the long version.
+
 The adb commands go to `ScreenStreamActivity`, not to the UI activity, because
 each `am start` makes a fresh instance of it: starting a *running* activity again
 is delivered as `onNewIntent`, which is not a path a script can rely on. Adb's
@@ -162,11 +171,11 @@ the `code` values and the one-line escaping.
 ### Snapshots and events, one shot at a time
 
 The accessibility service is the UI stream's source. It is declared by the app
-but never enabled by install, by `start` or by a control method: turn it on in
-**Settings → Accessibility → Screen stream UI** (or with the documented
-secure-settings recipe) before using these. With it off, `ui` answers
-`state=failed` and `why=accessibility off` and changes nothing. The consent,
-redaction and wire contract is in [ui-stream.md](ui-stream.md).
+but never enabled by install, by `start` or by a control method: the launcher's
+**UI stream (accessibility)** row opens the system screen, where it is turned on
+(or use the documented secure-settings recipe) before using these. With it off,
+`ui` answers `state=failed` and `why=accessibility off` and changes nothing. The
+consent, redaction and wire contract is in [ui-stream.md](ui-stream.md).
 
 ```bash
 AUTH=content://io.github.mbanucu.screenstream.control

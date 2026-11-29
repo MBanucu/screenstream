@@ -20,7 +20,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs" / "ui-stream.md"
+APP_DOC = ROOT / "docs" / "app.md"
+APP_ACTIVITY = (ROOT / "app/src/main/java/io/github/mbanucu/screenstream/app"
+                / "StreamUiActivity.java")
+APP_MANIFEST = ROOT / "app" / "AndroidManifest.xml"
 WIRE = ROOT / "src/main/java/io/github/mbanucu/screenstream/ui/UiWire.java"
+UI_ROW = "UI stream (accessibility)"
 sys.path.insert(0, str(ROOT / "client"))
 
 import screenstream_client.ui as ui  # noqa: E402
@@ -229,6 +234,45 @@ class UiStreamDocsTests(unittest.TestCase):
         self.assertIn("start_ns", text)
         self.assertIn("result=2", text)
         self.assertIn("canPerformGestures", text)
+
+    def test_the_app_row_opens_the_system_consent_screen(self):
+        for doc in (PAGE, APP_DOC):
+            flat_doc = " ".join(doc.read_text(encoding="utf-8").split())
+            with self.subTest(page=doc.name):
+                self.assertIn(UI_ROW, flat_doc)
+                self.assertIn("Settings.ACTION_ACCESSIBILITY_SETTINGS", flat_doc)
+                self.assertIn("test phone only; see the docs", flat_doc)
+        self.assertIn("cannot enable anything", " ".join(page().split()))
+
+        activity = APP_ACTIVITY.read_text(encoding="utf-8")
+        self.assertIn('"' + UI_ROW + '"', activity)
+        self.assertIn("new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)",
+                      activity)
+        self.assertIn("AccessibilityManager", activity)
+        self.assertIn("getEnabledAccessibilityServiceList", activity)
+        self.assertIn("UiService.class", activity)
+        self.assertIn("onResume", activity)
+        # The row reports the grant; the secure setting is neither read nor
+        # written here, and there is no call that could enable the service.
+        self.assertNotIn("Settings.Secure", activity)
+        self.assertNotIn("putSecure", activity)
+        self.assertNotIn("enabled_accessibility_services", activity)
+        for fragment in ("no prompt", "whether or not a capture is running"):
+            self.assertIn(fragment, activity)
+            self.assertIn(fragment, " ".join(page().split()))
+
+        manifest = APP_MANIFEST.read_text(encoding="utf-8")
+        self.assertIn('android:name=".StreamUiActivity"', manifest)
+        self.assertIn("android.intent.category.LAUNCHER", manifest)
+        self.assertIn(
+            'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"',
+            manifest)
+        # The row adds no permission of its own.
+        self.assertEqual(
+            {"android.permission.INTERNET",
+             "android.permission.FOREGROUND_SERVICE",
+             "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"},
+            set(re.findall(r'<uses-permission android:name="([^"]+)"', manifest)))
 
     def test_the_links_resolve_and_the_pages_link_back(self):
         text = page()
