@@ -183,6 +183,13 @@ pip install -e client              # from a checkout, for development
 python3 -m build client --outdir dist
 ```
 
+Both archives carry the licence: `client/LICENSE` is a copy of the repository's
+GPL-3.0 text, named explicitly by `license-files` in `client/pyproject.toml`
+(PEP 639 forbids a path outside the project directory), so `LICENSE` is in the
+wheel's `.dist-info/licenses/` and at the sdist's root. `test/test_client.py`
+builds both and fails if the text is missing or the metadata stops naming
+`GPL-3.0-or-later`.
+
 The `pypi` job in `.github/workflows/release.yml` uses PyPI **trusted
 publishing**, so there is no token secret: it builds `client/` and uploads the
 wheel and sdist with `pypa/gh-action-pypi-publish`. Two pieces of setup live
