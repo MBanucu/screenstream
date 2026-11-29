@@ -18,6 +18,11 @@ name: release
 #   APK -> verify -> publish: the release stays a draft until every asset is
 #     attached and checked.
 #
+# A release can fail after the irreversible uploads (Maven and PyPI cannot take
+# a version twice, and a tag cannot be moved). `target=finish` is that resume
+# path: it takes the tag of the existing draft, re-runs prepare and verify
+# against what is already published, and publishes the draft. It never uploads.
+#
 # Secrets (repository settings -> Environments):
 #   maven environment: SIGNING_KEY, SIGNING_PASSWORD (optional), and
 #                      MAVEN_CENTRAL_USERNAME / MAVEN_CENTRAL_PASSWORD
@@ -46,6 +51,7 @@ on:
           - pypi
           - apk
           - verify
+          - finish
 
 permissions:
   contents: read
@@ -729,6 +735,10 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+          # A retry after a later stage failed must not die on the files the
+          # first attempt already uploaded. PyPI still refuses to replace a
+          # file; this only skips one that exists with the same content.
+          skip-existing: true
 
       # The wheel and sdist belong on the release page as well; this is the one
       # place a user can get the APK, the AARs and the client together.
@@ -1230,7 +1240,7 @@ jobs:
   verify:
     name: verify the draft
     needs: [prepare, apk, emulator, assets]
-    if: ${{ !cancelled() && needs.apk.result == 'success' && needs.emulator.result == 'success' && needs.assets.result != 'failure' }}
+    if: ${{ !cancelled() && (inputs.target == 'finish' || (needs.apk.result == 'success' && needs.emulator.result == 'success' && needs.assets.result != 'failure')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -1238,6 +1248,13 @@ jobs:
       # read-back job needs it even though it uploads nothing.
       contents: write
     steps:
+      # The tree is an input of the verification, not a convenience: the steps
+      # read release/keystore.sha256, tools/versions.py and the client's
+      # pyproject, and `gh release view`/`download` need a repository to name.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
       - name: The draft has the expected assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1448,7 +1465,7 @@ jobs:
 
       # One checksum file proves every asset on the page, not just the APK.
       - name: Every attached asset matches the combined checksum
-        if: ${{ needs.assets.result == 'success' }}
+        if: ${{ needs.assets.result == 'success' || inputs.target == 'finish' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1471,7 +1488,7 @@ jobs:
   publish-release:
     name: publish the release
     needs: [prepare, verify]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && (github.event_name == 'push' || inputs.target == 'all') }}
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'finish') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

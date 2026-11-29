@@ -513,5 +513,47 @@ class VerifyOnlyDispatchTests(unittest.TestCase):
         self.assertIn("no path through this pipeline", doc)
 
 
+class FinishDispatchTests(unittest.TestCase):
+    """A failure after the uploads must be resumable without repeating them.
+
+    0.4.0 failed in ``verify`` with ``failed to run git: fatal: not a git
+    repository`` because that job had no checkout, and there was no dispatch
+    that could re-verify an existing draft: ``target=all`` would have hit PyPI
+    with the files it already had.
+    """
+
+    def test_the_dispatch_offers_a_finish_target(self):
+        self.assertRegex(workflow(), r"(?m)^          - finish$",
+                         "target=finish is the resume path")
+
+    def test_verify_checks_out_the_tree_it_verifies(self):
+        job = job_body("verify")
+        checkout = job.index("uses: actions/checkout@v4")
+        first_step = job.index("- name: The draft has the expected assets")
+        self.assertLess(checkout, first_step,
+                        "verify reads release/keystore.sha256 and tools/versions.py "
+                        "and its gh calls need a repository")
+
+    def test_finish_runs_verify_and_publish(self):
+        self.assertIn("inputs.target == 'finish'", job_body("verify").split("steps:")[0])
+        publish = job_body("publish-release").split("steps:")[0]
+        self.assertIn("inputs.target == 'finish'", publish)
+
+    def test_finish_uploads_nothing(self):
+        for job in ("maven-central", "pypi", "apk", "emulator", "assets"):
+            header = job_body(job).split("steps:")[0]
+            self.assertNotIn("finish", header,
+                             "%s must not run for target=finish" % job)
+
+    def test_a_pypi_retry_skips_the_files_it_already_has(self):
+        body = step_body("Upload to PyPI")
+        self.assertIn("skip-existing: true", body)
+
+    def test_the_runbook_names_the_resume_path(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("Resume a late failure", doc)
+        self.assertIn("target=finish", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
