@@ -100,6 +100,34 @@ second listener: the reply is the running port, once that capture's first frame
 has arrived. A bind error names the port that was in the way, so two runs can
 follow one another on different ports without either silently reusing 7100.
 
+`start` needs a visible app. A provider call has no window of its own, and from
+Android 10 the platform refuses to launch an activity from the background:
+`startActivity` returns normally, logcat says `Background activity launch
+blocked`, and the consent activity never opens. The provider watches for that
+activity to resume and, when it has not within **5 s**, answers `code=400`,
+`state=failed`, `reason=launch_blocked`, with the foreground requirement in
+`detail=` and the explicit command in `command=`. It does not report a dialog
+that was never shown. The explicit route is the one the CI gate uses:
+
+```bash
+AUTH=content://io.github.mbanucu.screenstream.control
+PKG=io.github.mbanucu.screenstream.app
+
+adb shell am start -W -n $PKG/io.github.mbanucu.screenstream.ScreenStreamActivity \
+    --ei scale 1 --ei port 0 --ei encoded_port 0
+adb shell content call --uri $AUTH --method start \
+    --extra port:i:0 --extra encoded_port:i:0
+```
+
+The activity asks for the projection, or takes the app-op route, and starts the
+service; the following `start` sees the live capture and returns `state=streaming`
+once the first frame arrives. Starting the provider first and the activity a
+moment later also works, which is what the gate does: the provider keeps waiting
+while the activity becomes the visible consent. On releases before Android 10
+the platform does not block the launch, so the launch bound is not applied and a
+start whose activity never resumes keeps the full-timeout
+`waiting_for_grant`/`reason=dialog` answer.
+
 Every `status` and `start` reply also carries `grant=yes|no|unknown` and
 `grant_route=appop|dialog|none|unknown`. `grant=yes` means the projection can be
 issued without a tap: a standing app-op or a capture that is already running.
@@ -395,6 +423,12 @@ grant=$(python3 client/control.py grant)
 printf '%s\n' "$grant"
 printf '%s\n' "$grant" | grep -qx 'grant=yes'          # verification
 
+# A provider call has no window, so from Android 10 the platform blocks the
+# consent activity it would launch. Start that activity explicitly (the app-op
+# skips its dialog), then ask the provider for the synchronous reply.
+adb shell am start -W -n "$PKG/io.github.mbanucu.screenstream.ScreenStreamActivity" \
+    --ei scale 1 --ei port 0 --ei encoded_port 0
+
 # Start returns only after the first composited frame; port 0 asks for a free one.
 python3 client/control.py start --port 0 --encoded-port 0
 python3 client/control.py record
@@ -414,6 +448,9 @@ adb shell appops set --uid "$PKG" PROJECT_MEDIA default
 `grant=unknown` is a reason to fail the run rather than start it. If the app-op is
 not honoured on a device, `start` returns `state=waiting_for_grant` with
 `reason=dialog` and the command that would grant it, and no stream is claimed.
+A run that forgets the explicit `am start`, or has no visible app at all, instead
+gets `reason=launch_blocked` after 5 s; that is a different failure, and the
+message names the `am start` line above.
 
 **The fallback is a dialog, not a second APK.** When the app-op route is refused,
 a person can tap **Start now**; an unattended run can accept the same dialog with
@@ -492,7 +529,9 @@ still brings up a capture on a real Android runtime:
   use fixed coordinates and does not wait for a person. `start` must then prove
   `state=streaming` with a bound port, the expected frame size and at least one
   composited frame. A failed activity launch, a dump without the button, a
-  dismissed dialog or a `waiting_for_grant` reply fails the run.
+  dismissed dialog or a `waiting_for_grant` reply fails the run. A blocked
+  background start now fails in 5 s with `reason=launch_blocked` instead of
+  consuming the first-frame timeout and claiming an unanswered dialog.
 - `start --port 0 --scale 2` is the **synchronous control reply** from #1: it
   returns only after the first composited frame, with `state=streaming` and the
   port it bound. The script reads that port; it never polls the state file or

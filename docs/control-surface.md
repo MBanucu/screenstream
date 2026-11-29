@@ -165,7 +165,7 @@ has no `token` method.
 |---|---|---|
 | `status` | — | state file vocabulary, plus `grant`/`grant_route` |
 | `grant` | — | `grant`, `grant_route`, `package`, and when not granted `reason`, `command`, `fallback`, `revoke_command` |
-| `start` | `port`, `encoded_port`, `scale`, `timeout_ms`, `record` | `state=streaming` after the first composited frame, or `state=failed`/`state=waiting_for_grant` |
+| `start` | `port`, `encoded_port`, `scale`, `timeout_ms`, `record` | `state=streaming` after the first composited frame, or `state=failed`/`state=waiting_for_grant`; `reason=launch_blocked` when the consent activity never resumed |
 | `stop` | — | final state; `recording_file` when a recording was being written |
 | `record` | — | the open recording's path in `recording`, or `code=400` with `reason=no_composited_frame` when there is no frame to seed it |
 | `recording` | — | ends the recording, waits for the index, adds `recording_file` |
@@ -184,6 +184,18 @@ has no `token` method.
 `start` with `port:i:0` asks the kernel for an ephemeral port and reports the one
 it bound. A still screen still produces composited frames, so the synchronous
 answer does not depend on the screen changing.
+
+`start` needs a visible app. A provider call has no window, and from Android 10
+the platform may abort the consent activity's launch while `startActivity` still
+returns normally. The provider watches for that activity to resume and, when it
+has not within 5 s (or the caller's own `timeout_ms`, if shorter), replies
+`code=400`, `state=failed`, `reason=launch_blocked`, with `appop=`, the explicit
+`command=` (`am start`) and `detail=` (the foreground requirement). `grant` and
+`grant_route` still describe the standing grant. This is a launch failure, not
+an unanswered dialog; the dialog answer remains `state=waiting_for_grant` with
+`reason=dialog`. On releases before Android 10 the platform does not block the
+launch, so the bound is not applied and the existing timeout answer is kept.
+The explicit sequence is in [app.md](app.md#driving-it-from-a-script).
 
 `ui` writes the snapshot to a file rather than returning it in `data`: the reply
 is one `key=value` line per field and cannot carry a multi-line XML document, and

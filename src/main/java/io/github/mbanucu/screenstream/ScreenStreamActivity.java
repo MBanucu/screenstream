@@ -87,6 +87,15 @@ public final class ScreenStreamActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // The control surface watches this to tell a launch the platform blocked
+        // from a dialog nobody answered. An explicit `am start` resumes here too,
+        // which is the documented way to reach this activity from the background.
+        LaunchGate.resumed();
+    }
+
+    @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request != REQUEST_CAPTURE) {
             super.onActivityResult(request, result, data);

@@ -2,6 +2,7 @@ package io.github.mbanucu.screenstream;
 
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.SystemClock;
 
 import java.io.File;
@@ -59,6 +60,15 @@ import io.github.mbanucu.screenstream.ui.UiTrigger;
  * before a start is attempted. Both carry {@code grant=yes|no|unknown} and
  * {@code grant_route=appop|dialog|none|unknown}, so a harness can skip a run on a
  * device that would record a black frame instead of guessing.
+ *
+ * <p>A start that never gets as far as the dialog is named separately. From
+ * Android 10 the platform can abort a background activity launch while
+ * {@code startActivity} still returns normally; the consent activity therefore
+ * never resumes, and no dialog was ever shown. The provider watches that resume
+ * and answers {@code state=failed}, {@code reason=launch_blocked} within a short
+ * bound, with the foreground requirement and the explicit {@code am start}
+ * command that works from adb. Before Android 10 the launch is not blocked, so
+ * the full-timeout {@code reason=dialog} answer above is kept unchanged.
  *
  * <p>The methods are {@code status}, {@code grant}, {@code start}, {@code stop},
  * {@code record}, {@code recording}, and the UI set {@code ui}, {@code
@@ -236,6 +246,13 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
      * is not set, the answer is {@code state=waiting_for_grant} after the timeout,
      * with the command that would grant it: the caller is never told a black
      * capture is a working stream.
+     *
+     * <p>A consent activity that never resumes within a short bound is a different
+     * answer: the platform blocked the launch, so no dialog was shown and the
+     * missing piece is a visible app, not an answer. That start fails fast with
+     * {@code state=failed}, {@code reason=launch_blocked} and the explicit
+     * {@code am start} command. Only where the platform blocks background
+     * launches (API 29+) is the bound applied.
      */
     private static Reply start(Context context, Args extras) {
         int port = extras.intValue(ScreenStream.EXTRA_PORT, ScreenStream.PORT);
@@ -285,37 +302,66 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
         if (extras.booleanValue("record", false)) {
             ask.putExtra("record", true);
         }
-        try {
-            context.startActivity(ask);
-        } catch (RuntimeException failed) {
-            return failed(context, port,
-                    "could not start the screen capture activity: " + failed);
-        }
 
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (ScreenStream.live() && ScreenStream.framesLooked() > 0) {
-                ScreenStream.noteGrantRoute(Grant.startRoute(appOp));
-                return Reply.of(0, withGrant(ScreenStream.report(), context));
+        // From Android 10 a background activity launch can be aborted while
+        // startActivity still returns normally. Watch for the consent activity's
+        // resume so a launch that never happened is not reported as an
+        // unanswered dialog; older releases do not block it and keep the timeout.
+        long launchBound = LaunchGate.bound(timeout);
+        boolean watchLaunch = Build.VERSION.SDK_INT >= LaunchGate.ENFORCED_FROM_SDK;
+        if (watchLaunch) {
+            LaunchGate.begin();
+        }
+        try {
+            try {
+                context.startActivity(ask);
+            } catch (RuntimeException failed) {
+                return failed(context, port,
+                        "could not start the screen capture activity: " + failed);
             }
-            String failure = ScreenStream.startFailure();
-            if (failure != null) {
-                if (ScreenStream.grantPending()) {
-                    return waitingForGrant(context, port, failure);
+            if (watchLaunch) {
+                LaunchGate.opened(SystemClock.elapsedRealtime());
+            }
+
+            while (true) {
+                long now = SystemClock.elapsedRealtime();
+                if (ScreenStream.live() && ScreenStream.framesLooked() > 0) {
+                    ScreenStream.noteGrantRoute(Grant.startRoute(appOp));
+                    return Reply.of(0, withGrant(ScreenStream.report(), context));
                 }
-                String body = ScreenStream.report();
-                return Reply.of(400, body.startsWith("state=failed")
-                        ? withGrant(body, context)
-                        : withGrant(ScreenStream.failureReport(port, failure), context));
+                String failure = ScreenStream.startFailure();
+                if (failure != null) {
+                    if (ScreenStream.grantPending()) {
+                        return waitingForGrant(context, port, failure);
+                    }
+                    String body = ScreenStream.report();
+                    return Reply.of(400, body.startsWith("state=failed")
+                            ? withGrant(body, context)
+                            : withGrant(ScreenStream.failureReport(port, failure), context));
+                }
+                if (watchLaunch && !ScreenStream.live()
+                        && LaunchGate.blocked(now, launchBound)) {
+                    return launchBlocked(context, port, launchBound);
+                }
+                if (now >= deadline) {
+                    break;
+                }
+                if (!sleep(POLL_MS)) {
+                    break;
+                }
             }
-            if (!sleep(POLL_MS)) {
-                break;
+        } finally {
+            if (watchLaunch) {
+                LaunchGate.end();
             }
         }
 
         if (!ScreenStream.live()) {
             // No process, no failure line, no frame: the dialog is unanswered or
             // the platform ignored the app-op and is still waiting for one. Either
-            // way the missing piece is a grant, not a broken capture.
+            // way the missing piece is a grant, not a broken capture. On builds
+            // that do not enforce the launch bound this is also the fallback for
+            // a launch that was not observed.
             return waitingForGrant(context, port,
                     "no capture started within " + timeout
                             + " ms; the projection dialog was not answered");
@@ -468,6 +514,24 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
                     + "still asked for the projection dialog");
         }
         return Reply.of(400, body);
+    }
+
+    /**
+     * A start whose consent activity never resumed: the launch failed, not the grant.
+     *
+     * <p>The app-op is still reported, because on a build that lets the op skip
+     * the dialog it is the launch, not the grant, that is missing. The command is
+     * the explicit {@code am start} the adb harness already uses; {@code detail}
+     * states the foreground requirement in one line.
+     */
+    private static Reply launchBlocked(Context context, int port, long boundMs) {
+        String appOp = Grant.state(context);
+        String body = ScreenStream.failureReport(port, LaunchGate.why(boundMs));
+        body = append(body, "reason", LaunchGate.LAUNCH_BLOCKED);
+        body = append(body, "appop", appOp);
+        body = append(body, "command", LaunchGate.command(Grant.packageName(context)));
+        body = append(body, "detail", LaunchGate.detail());
+        return Reply.of(400, withGrant(body, context));
     }
 
     private static Reply failed(Context context, int port, String why) {
