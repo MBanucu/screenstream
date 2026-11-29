@@ -171,8 +171,8 @@ grant_route=appop
 `ui_dropped`. `record` starts an MP4 in the app's `recordings/` directory and
 replies with its path in `recording`; if no composited frame has arrived yet it
 refuses with `code=400`, `reason=no_composited_frame` and no `recording` path.
-`recording` ends that file, waits for its index and adds `recording_file=` with
-the path it wrote. `stop` ends the capture, finalising a recording first, waits
+`recording` ends that file, waits for its last fragment and frame timeline and
+adds `recording_file=` with the path it wrote. `stop` ends the capture, finalising a recording first, waits
 until the reply says `state=stopped`, and adds `recording_file=` if a recording
 was being written.
 
@@ -435,7 +435,7 @@ python3 client/control.py record
 
 sleep 10                                 # the run to record
 
-python3 client/control.py recording      # waits for the MP4 index, prints recording_file=
+python3 client/control.py recording      # waits for the last fragment, prints recording_file=
 python3 client/control.py stop
 mkdir -p out/recordings
 adb pull "/sdcard/Android/data/$PKG/files/recordings/." out/recordings/
@@ -574,13 +574,23 @@ is visible in the files: the encoder wants YUV, the stream is RGBA, so the
 conversion runs on its own thread and drops frames the encoder cannot keep up
 with. A busy screen keeps only the frames that thread got through.
 
+The file is a **fragmented MP4**, not a flat one: the same `Fmp4` boxes the live
+encoded stream uses. The init segment (`ftyp` and a `moov` carrying `mvex`) is
+written when the first sample is encoded, and each fragment is a `moof` and its
+`mdat`, flushed to the file as it closes. A fragment closes on a keyframe, or at
+about a second, a megabyte or sixty samples when no keyframe arrives, so the file
+is playable while it grows and a kill loses only the samples since the last
+flush. The path, the extension, `record`/`recording`/`stop` and the frame
+timeline beside it are unchanged; `recording` still waits for the last fragment
+and the sidecar before it returns `recording_file`.
+
 A still screen would otherwise have no frame to encode: the stream numbers only
-frames that changed, and the muxer starts on the first sample. So `record` seeds
-the encoder with the newest composited frame the capture is holding. Starting a
-recording on a still screen therefore writes a one-frame MP4 whose `moov` is
-written by the normal `recording`/`stop` finalisation. If the capture has no
-composited frame at all, `record` refuses instead of naming an empty file:
-`code=400`, `reason=no_composited_frame`, and `recording=-`.
+frames that changed, and the file needs a first sample. So `record` seeds the
+encoder with the newest composited frame the capture is holding. Starting a
+recording on a still screen therefore writes a one-frame MP4, as a fragmented
+file whose init segment and fragment are written as that frame is encoded. If the
+capture has no composited frame at all, `record` refuses instead of naming an
+empty file: `code=400`, `reason=no_composited_frame`, and `recording=-`.
 
 That is why the file's frame *numbers* are not the stream's. It starts wherever
 the capture was when recording began, so its first frame is stream frame n rather
@@ -645,10 +655,25 @@ frame = nearest_frame("out/recordings/screen-20260101-120000.frames.csv", ts_ns)
 print(frame.number, frame.pts_ms, frame.device_ns)
 ```
 
-A kill or force-stop leaves the MP4 as it was and does not write the sidecar:
-the MP4 is samples plus whatever index the finalisation wrote, and there is no
-finalisation on a kill. The still-screen caveat above is about frames, not the
-timeline.
+A kill or force-stop does not write the sidecar: there is no finalisation to
+write it at, and the reply that would name it never arrives. The MP4 is still a
+video from its first frame, because the init segment and every fragment were
+written and flushed as the run went, and a truncation in the middle of the last
+fragment leaves that fragment unreadable and the earlier ones whole. The
+still-screen caveat above is about frames, not the timeline.
+
+### What was verified, and what was not
+
+The fragmented writer is checked on the host without a phone or a codec: a Java
+probe drives `Fmp4FileWriter` with a real H.264 stream from `ffmpeg`, `ffprobe`
+reads all ten frames at the capture size, and `ffmpeg` decodes the file from byte
+0. The same probe's output cut at the first fragment boundary and in the middle
+of the second is still read by `ffprobe` (the frames in the whole fragments) and
+decoded from byte 0. The box layout is also checked with synthetic samples, so
+the test does not depend on which encoders the machine has. This is host
+verification of the container and the writer, not of the phone: no emulator or
+physical device ran this change. `build.sh` and Gradle compile the Android path
+in CI, and the next `emulator-e2e.yml` run is the first capture with it.
 
 Measured on this phone, 1440x3200: a 9 s capture wrote 66 frames to a 2.9 MB file,
 `ffprobe` reads it as h264 1440x3200, 9.01 s, 66 frames, and a frame from the
@@ -699,14 +724,13 @@ ffprobe -v error -select_streams v:0 -count_frames \
 
 So `scale=2` is what keeps the recorder near the screen's changes at half
 resolution — down to 16 ms between frames while the screen is repainting — and it
-is the setting to use for a harness that needs frames near an event. The caveats
-are separate. A still screen still has multi-second gaps: the still-screen fix
-([#27](https://github.com/MBanucu/screenstream/issues/27), merged) seeds the
-first frame so the MP4 is never empty, but does not make a still screen produce
-frames. And the recording is a plain MP4 finalised by `recording`/`stop`, so a
-killed run leaves an unplayable file until the crash-safety issue
-([#28](https://github.com/MBanucu/screenstream/issues/28), open) writes a
-fragmented one.
+is the setting to use for a harness that needs frames near an event. The remaining
+caveat is frames: a still screen still has multi-second gaps, because the
+still-screen fix ([#27](https://github.com/MBanucu/screenstream/issues/27),
+merged) seeds the first frame so the MP4 is never empty but does not make a still
+screen produce frames. The recording itself is a fragmented MP4 now, so a killed
+run stays playable
+([#28](https://github.com/MBanucu/screenstream/issues/28), this change).
 
 ## Watching it live: the encoded stream
 
@@ -731,10 +755,12 @@ same reason as above: `adb forward tcp:7201 tcp:7101`.
   stream are the same capture. With no recording running, an encoder is started for
   the viewers, and it stops when the last one leaves: `encoder=-` in the status file
   is what nobody watching looks like.
-- **A fragment is playable as it arrives.** A plain MP4 only becomes readable when
-  its index is written at the end, which is why the recording is an archive and not
-  a live view. Here the index (`moov` + `mvex`) is in the init segment and every
-  `moof` carries its own; `ffprobe`, VLC and `ffplay` read the file as it grows.
+- **A fragment is playable as it arrives.** A flat MP4 only becomes readable when
+  its index is written at the end, which is why an archive used to be unavailable
+  until `recording`. Here the index (`moov` + `mvex`) is in the init segment and
+  every `moof` carries its own; `ffprobe`, VLC and `ffplay` read the file as it
+  grows. The recording file uses the same fragmentation, so a killed run is
+  playable too.
 - **A viewer gets a keyframe.** Attaching requests a sync frame from the encoder and
   the viewer's fragments start there, instead of waiting up to the two-second
   interval. Fragments also close after a second, so a quiet screen does not hold

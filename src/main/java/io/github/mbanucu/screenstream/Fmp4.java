@@ -1,7 +1,5 @@
 package io.github.mbanucu.screenstream;
 
-import android.media.MediaFormat;
-
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -64,13 +62,20 @@ final class Fmp4 {
      * the track's description, the {@code mvex} that says samples arrive later, and
      * the {@code udta} that says when the track's zero was on the device's clock.
      *
+     * <p>The encoder's two codec-specific buffers are passed as they come: Android
+     * encoders disagree on whether csd-0 is an Annex-B SPS or a complete
+     * {@code avcC}, and both are accepted. Taking buffers rather than a
+     * {@code MediaFormat} keeps this class free of Android, so the file writer's
+     * box layout can be checked on the host.
+     *
+     * @param csd0   the encoder's csd-0, never null
+     * @param csd1   the encoder's csd-1, or null when it has none
      * @param baseNs the device clock's reading for the first frame, or zero if the
      *     encoder has not produced one yet, in which case no {@code udta} is written
      *     rather than an invented time
      */
-    static byte[] init(MediaFormat format, int width, int height, long baseNs) {
-        ByteBuffer csd0 = format.getByteBuffer("csd-0");
-        ByteBuffer csd1 = format.getByteBuffer("csd-1");
+    static byte[] init(ByteBuffer csd0, ByteBuffer csd1, int width, int height,
+                       long baseNs) {
         if (csd0 == null) {
             throw new IllegalArgumentException("the encoder gave no csd-0, so no avcC");
         }

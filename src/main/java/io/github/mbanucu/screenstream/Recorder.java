@@ -4,7 +4,6 @@ import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
-import android.media.MediaMuxer;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -17,7 +16,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The display as an H.264 track in an MP4 file.
+ * The display as an H.264 track in a fragmented MP4 file.
+ *
+ * <p>The file is written by {@link Fmp4FileWriter}: an init segment and then a
+ * fragment per group of samples, flushed as the run goes. That is what makes a
+ * force-stopped recording playable instead of leaving samples without an index;
+ * a clean {@link #stop()} only has to finish the last fragment.
  *
  * <p>Recording has to share the one virtual display a projection allows - a second
  * {@code createVirtualDisplay} on the same token is refused and invalidates the
@@ -57,7 +61,7 @@ final class Recorder {
 
     private final MediaCodec codec;
     /** Null when this encoder exists only to feed the live stream, not a file. */
-    private final MediaMuxer muxer;
+    private final Fmp4FileWriter writer;
     private final File file;
     private final int width, height;
     private final Thread worker;
@@ -68,12 +72,12 @@ final class Recorder {
     /** The frame mapping written beside the file at finalisation. */
     private final FrameTimeline timeline = new FrameTimeline();
     private volatile MediaFormat outputFormat;
+    /** The encoder's codec-specific buffers, copied for the file's init segment. */
+    private byte[] csd0, csd1;
 
     private volatile boolean ending;
     private volatile boolean closed;
     private volatile String failure;
-    private int track = -1;
-    private boolean started;
 
     /**
      * Something else that wants the encoded samples: the live stream is one.
@@ -107,18 +111,16 @@ final class Recorder {
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_SECONDS);
         MediaCodec codec = MediaCodec.createEncoderByType(MIME);
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        MediaMuxer muxer = file == null ? null
-                : new MediaMuxer(file.getAbsolutePath(),
-                        MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-        Recorder recorder = new Recorder(codec, muxer, file, width, height);
+        Fmp4FileWriter writer = file == null ? null : new Fmp4FileWriter(file);
+        Recorder recorder = new Recorder(codec, writer, file, width, height);
         codec.start();
         recorder.worker.start();
         return recorder;
     }
 
-    private Recorder(MediaCodec codec, MediaMuxer muxer, File file, int width, int height) {
+    private Recorder(MediaCodec codec, Fmp4FileWriter writer, File file, int width, int height) {
         this.codec = codec;
-        this.muxer = muxer;
+        this.writer = writer;
         this.file = file;
         this.width = width;
         this.height = height;
@@ -348,14 +350,25 @@ final class Recorder {
     /** Puts the encoder's format where the file and every sink can see it. */
     private void announce(MediaFormat format) {
         outputFormat = format;
-        if (muxer != null) {
-            track = muxer.addTrack(format);
-            muxer.start();
-            started = true;
+        if (writer != null) {
+            csd0 = copy(format.getByteBuffer("csd-0"));
+            csd1 = copy(format.getByteBuffer("csd-1"));
         }
         for (Sink sink : sinks) {
             sink.format(format);
         }
+    }
+
+    /** A codec buffer as a byte array, or null; the format may be reused. */
+    private static byte[] copy(ByteBuffer buffer) {
+        if (buffer == null) {
+            return null;
+        }
+        ByteBuffer source = buffer.duplicate();
+        source.rewind();
+        byte[] out = new byte[source.remaining()];
+        source.get(out);
+        return out;
     }
 
     private void write(int index, MediaCodec.BufferInfo info) {
@@ -364,15 +377,32 @@ final class Recorder {
                 || (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
             return;
         }
-        if (track >= 0) {
-            muxer.writeSampleData(track, buffer, info);
+        if (writer != null) {
+            byte[] data = new byte[info.size];
+            ByteBuffer source = buffer.duplicate();
+            source.position(info.offset);
+            source.limit(info.offset + info.size);
+            source.get(data);
+            boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+            try {
+                // The base is fixed by the frame queued for this sample, so it is
+                // already known when the first output arrives; a recording with no
+                // frame never writes an init segment.
+                writer.start(csd0, csd1, width, height,
+                        Math.max(0, clock.baseUs()) * 1000);
+                writer.write(data, info.presentationTimeUs, key);
+            } catch (IOException failed) {
+                throw new IllegalStateException("could not write the recording", failed);
+            }
         }
+        // The socket is unchanged: it gets the encoder's own Annex-B buffer, not
+        // the copy the file had to make for its length-prefixed samples.
         for (Sink sink : sinks) {
             sink.sample(buffer, info);
         }
         // The base is fixed by the frame queued for this sample, so the row's
         // device time is the same shift the MP4's PTS went through.
-        if (muxer != null) {
+        if (writer != null) {
             timeline.record(info.presentationTimeUs, clock.baseUs() * 1000);
         }
         clock.wrote(info.presentationTimeUs);
@@ -425,24 +455,29 @@ final class Recorder {
             // A codec that already failed does not need stopping.
         }
         codec.release();
-        if (muxer == null) {
+        if (writer == null) {
             return;
         }
-        // The muxer writes the MP4 index in stop(); without it the file is samples
-        // with no way to seek, so this is the part that makes it a video.
-        if (started) {
-            try {
-                muxer.stop();
-            } catch (RuntimeException failed) {
-                failure = String.valueOf(failed);
-                Log.w(TAG, "could not finish the recording", failed);
-            }
+        // Fragments were flushed as they were written, so what is left is the last
+        // fragment: finishing it makes a clean file, and a kill before this point
+        // still leaves every earlier fragment playable.
+        boolean complete = true;
+        try {
+            writer.finish();
+        } catch (IOException | RuntimeException failed) {
+            complete = false;
+            failure = String.valueOf(failed);
+            Log.w(TAG, "could not finish the recording", failed);
         }
-        muxer.release();
         // The sidecar is what turns the container's PTS into the device clock, so
         // it is finished before close() returns and a `recording` reply is sent.
         // A missing sidecar does not make the MP4 unplayable, so it is logged
-        // rather than reported as the recording's failure.
+        // rather than reported as the recording's failure. When the last fragment
+        // could not be finished, a timeline that includes it would claim frames
+        // the file may not have, so none is written.
+        if (!complete) {
+            return;
+        }
         try {
             timeline.write(file);
         } catch (IOException | RuntimeException failed) {

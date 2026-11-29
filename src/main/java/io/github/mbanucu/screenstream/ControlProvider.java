@@ -442,7 +442,7 @@ public final class ControlProvider extends io.github.mbanucu.control.ControlProv
         return Reply.of(0, ScreenStream.report());
     }
 
-    /** Stops the recording and waits for the MP4 index, then names the file it wrote. */
+    /** Stops the recording and waits for the last fragment, then names the file it wrote. */
     private static Reply stopRecording() {
         if (!ScreenStream.recording() && !ScreenStream.recordingFinalizing()) {
             return Reply.of(400, appendError(ScreenStream.report(), "not recording"));

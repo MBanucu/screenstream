@@ -16,8 +16,8 @@ import java.nio.charset.StandardCharsets;
  * from, so a test can ask "which picture was on screen at {@code device_ns}"
  * with a lookup instead of {@code ffprobe}.
  *
- * <p>{@link #TIMESCALE} is the MP4 video timescale the muxer uses for this
- * track. It is written in the header as well, because a consumer that compares
+ * <p>{@link #TIMESCALE} is the MP4 video timescale the track uses. It is written
+ * in the header as well, because a consumer that compares
  * this file with the MP4's own PTS needs it; the rows themselves are already in
  * milliseconds and nanoseconds, so nothing has to apply it.
  *
@@ -35,7 +35,7 @@ import java.nio.charset.StandardCharsets;
  */
 final class FrameTimeline {
 
-    /** The MP4 video timescale, in ticks per second: what the muxer writes. */
+    /** The MP4 video timescale, in ticks per second: what the track uses. */
     static final int TIMESCALE = 90_000;
 
     /** The column line a consumer can find; comment lines start with {@code #}. */

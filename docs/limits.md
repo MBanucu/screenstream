@@ -11,13 +11,13 @@ pages.
   for a free one, and `start` and `status` report the ports actually bound.
   [app.md](app.md) has the extras and the state file.
 - Frames are the display, not one app's window — a dialog in front is in the frame.
-- One video track, no audio. `record` and `recording` write an H.264 MP4 from the
-  frames the capture already has, into the app's `recordings/` directory; the
-  socket and the file are the same capture, and `recording`/`stop` finalises the
-  file. The live encoded stream (7101) is fragmented MP4; the recording is not
-  yet, so a killed run leaves a file without an index until
-  [#28](https://github.com/MBanucu/screenstream/issues/28). The measurements are
-  in [app.md](app.md#recording-to-a-file).
+- One video track, no audio. `record` and `recording` write an H.264 MP4
+  (a fragmented one) from the frames the capture already has, into the app's
+  `recordings/` directory; the socket and the file are the same capture, and
+  `recording`/`stop` finalises the file. The fragments are written and flushed as
+  the run goes, so a killed run keeps the frames it got to, though the frame
+  timeline beside it is only written at a clean finalisation. The measurements
+  are in [app.md](app.md#recording-to-a-file).
 - `scale=2` is the compositor's, not a downscale afterwards, so it is cheap; there is
   nothing between full size and half size. It is also the lever that lets the
   recorder keep up with a changing screen — a quarter of the pixels, at half

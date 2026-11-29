@@ -169,7 +169,9 @@ final class EncodedStream implements Recorder.Sink {
             // The init segment's udta takes the device clock's zero from the encoder
             // the viewer is watching, so the track's own times can be placed on it.
             long baseUs = owner != null ? owner.startedAtUs() : -1;
-            byte[] segment = Fmp4.init(format, width, height, Math.max(0, baseUs) * 1000);
+            byte[] segment = Fmp4.init(format.getByteBuffer("csd-0"),
+                    format.getByteBuffer("csd-1"), width, height,
+                    Math.max(0, baseUs) * 1000);
             // The same encoder announces its format more than once, and a new
             // generation would make every viewer wait for another keyframe.
             if (java.util.Arrays.equals(segment, init)) {

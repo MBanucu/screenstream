@@ -488,7 +488,8 @@ public final class ScreenStream extends Service {
         }
         // A still screen produces no frame after record, so the newest composited
         // one is the seed. Without it there is nothing honest to promise: the
-        // muxer would never start and the reply would name an empty file. A start
+        // encoder would never produce a sample and the reply would name an empty
+        // file. A start
         // can return as soon as it has seen an image while the capture thread is
         // still copying it, so give that copy a moment to land.
         long deadline = SystemClock.elapsedRealtime() + SEED_WAIT_MS;
@@ -586,7 +587,8 @@ public final class ScreenStream extends Service {
         }
         recorder = null;
         // Set before the caller sees the recorder gone: a provider asked to stop
-        // the recording must not answer while the MP4 index is still being written.
+        // the recording must not answer while the last fragment and its sidecar
+        // are still being written.
         recordingFinalizing = true;
         lastRecordedFrames = ending.frames();
         lastRecordedMs = ending.milliseconds();
