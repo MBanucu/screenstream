@@ -19,14 +19,28 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${EMULATOR_OUT:-$ROOT/out/emulator}"
 
 MODE=run
-case "${1:-}" in
-    --check-device) MODE=check ;;
-    "") ;;
-    *)
-        echo "emulator e2e: unknown argument: $1" >&2
-        exit 2
-        ;;
-esac
+APK=""
+PREVIOUS_APK=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check-device) MODE=check ;;
+        --apk)
+            [ $# -ge 2 ] || { echo "emulator e2e: --apk needs a path" >&2; exit 2; }
+            APK=$2
+            shift
+            ;;
+        --previous-apk)
+            [ $# -ge 2 ] || { echo "emulator e2e: --previous-apk needs a path" >&2; exit 2; }
+            PREVIOUS_APK=$2
+            shift
+            ;;
+        *)
+            echo "emulator e2e: unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 PKG=io.github.mbanucu.screenstream.app
 AUTH=content://io.github.mbanucu.screenstream.control
@@ -136,21 +150,68 @@ FRAME_HEIGHT=$((DISPLAY_HEIGHT / SCALE))
 FRAME_SIZE="${FRAME_WIDTH}x${FRAME_HEIGHT}"
 log "display $EXPECTED_SIZE at $DISPLAY_DENSITY dpi; capture scale $SCALE is $FRAME_SIZE"
 
-log "building the app"
-if ! bash "$ROOT/build.sh" apk >"$OUT/build.txt" 2>&1; then
-    cat "$OUT/build.txt" >&2
-    die "build.sh apk failed"
+if [ -n "$APK" ]; then
+    # The release gate runs against the asset users download, not a second
+    # build of the tag: install the file that was attached to the draft.
+    APP_APK=$APK
+    [ -s "$APP_APK" ] || die "no APK at $APP_APK"
+    log "using the supplied APK $APP_APK"
+else
+    log "building the app"
+    if ! bash "$ROOT/build.sh" apk >"$OUT/build.txt" 2>&1; then
+        cat "$OUT/build.txt" >&2
+        die "build.sh apk failed"
+    fi
+    APP_APK="$ROOT/out/screenstream-app.apk"
+    [ -s "$APP_APK" ] || die "build.sh wrote no out/screenstream-app.apk"
 fi
-[ -s "$ROOT/out/screenstream-app.apk" ] || die "build.sh wrote no out/screenstream-app.apk"
 
-log "installing the app"
-if ! adb -s "$SERIAL" install -r "$ROOT/out/screenstream-app.apk" \
-        >"$OUT/install.txt" 2>&1; then
-    cat "$OUT/install.txt" >&2
-    die "adb install failed"
+installed_code() {
+    adb -s "$SERIAL" shell dumpsys package "$PKG" \
+        | tr -d '\r' \
+        | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' \
+        | head -n 1
+}
+
+# An update is only an update if the previous release can be replaced in place:
+# same signer, higher versionCode. adb refuses an incompatible signer or a
+# downgrade, and the codes are compared explicitly so a same-code rebuild is
+# not mistaken for an update.
+if [ -n "$PREVIOUS_APK" ]; then
+    [ -s "$PREVIOUS_APK" ] || die "no previous APK at $PREVIOUS_APK"
+    log "installing the previous release $PREVIOUS_APK"
+    if ! adb -s "$SERIAL" install -r "$PREVIOUS_APK" \
+            >"$OUT/install-previous.txt" 2>&1; then
+        cat "$OUT/install-previous.txt" >&2
+        die "the previous release did not install"
+    fi
+    grep -q 'Success' "$OUT/install-previous.txt" \
+        || { cat "$OUT/install-previous.txt" >&2; die "previous install did not report Success"; }
+    PREVIOUS_CODE=$(installed_code)
+    [ -n "$PREVIOUS_CODE" ] || die "could not read the previous release's versionCode"
+    log "previous release installed, versionCode $PREVIOUS_CODE"
+
+    log "installing the release over it"
+    if ! adb -s "$SERIAL" install -r "$APP_APK" >"$OUT/install.txt" 2>&1; then
+        cat "$OUT/install.txt" >&2
+        die "the release did not install over the previous release (signer or versionCode)"
+    fi
+    grep -q 'Success' "$OUT/install.txt" \
+        || { cat "$OUT/install.txt" >&2; die "adb install did not report Success"; }
+    CURRENT_CODE=$(installed_code)
+    [ -n "$CURRENT_CODE" ] || die "could not read the release's versionCode"
+    [ "$CURRENT_CODE" -gt "$PREVIOUS_CODE" ] \
+        || die "the release's versionCode $CURRENT_CODE is not greater than the previous $PREVIOUS_CODE"
+    log "update accepted: versionCode $PREVIOUS_CODE -> $CURRENT_CODE"
+else
+    log "installing the app"
+    if ! adb -s "$SERIAL" install -r "$APP_APK" >"$OUT/install.txt" 2>&1; then
+        cat "$OUT/install.txt" >&2
+        die "adb install failed"
+    fi
+    grep -q 'Success' "$OUT/install.txt" \
+        || { cat "$OUT/install.txt" >&2; die "adb install did not report Success"; }
 fi
-grep -q 'Success' "$OUT/install.txt" \
-    || { cat "$OUT/install.txt" >&2; die "adb install did not report Success"; }
 
 # The documented headless route on a test device. A dialog is the human path;
 # this gate uses the app-op, verifies it with the provider, and revokes it in
@@ -186,6 +247,11 @@ control_call() {
     fi
     cat "$reply"
 }
+
+control_call status
+grep -qE 'state=stopped([^a-z]|$)' "$OUT/control-status.txt" \
+    || { cat "$OUT/control-status.txt" >&2; die "a fresh install did not answer state=stopped"; }
+log "fresh install answers state=stopped"
 
 control_call grant
 GRANT_ROUTE="$(python3 "$ROOT/ci/emulator_probe.py" grant \

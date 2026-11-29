@@ -251,5 +251,56 @@ class FetchBackVerificationTests(unittest.TestCase):
         self.assertRegex(job_body("verify"), r"(?m)^    timeout-minutes: (1[5-9]|[2-9][0-9])$")
 
 
+EMULATOR_SCRIPT = ROOT / "ci" / "release-emulator-e2e.sh"
+EMULATOR_GATE_SCRIPT = ROOT / "ci" / "emulator-e2e.sh"
+
+
+class ReleasedApkEmulatorTests(unittest.TestCase):
+    """The released asset installs, updates and captures on the emulator (#64)."""
+
+    def test_the_job_downloads_the_draft_and_checks_its_checksum(self):
+        body = job_body("emulator")
+        self.assertIn('gh release download "$TAG"', body)
+        self.assertIn('--pattern "screenstream-$VERSION.apk*"', body)
+        self.assertIn('sha256sum -c "screenstream-$VERSION.apk.sha256"', body)
+
+    def test_the_job_updates_over_the_previous_release(self):
+        body = job_body("emulator")
+        self.assertIn("gh release list --exclude-drafts", body)
+        self.assertIn("PREVIOUS_APK", body)
+        self.assertIn("--previous-apk", EMULATOR_SCRIPT.read_text(encoding="utf-8"))
+
+    def test_the_job_reuses_the_post_merge_avd(self):
+        body = job_body("emulator")
+        self.assertIn("reactivecircus/android-emulator-runner@v2", body)
+        self.assertIn("api-level: 35", body)
+        self.assertIn("target: google_apis", body)
+        self.assertIn("arch: x86_64", body)
+        self.assertIn("ci/emulator-display-profile.sh", body)
+        self.assertIn("ci/release-emulator-e2e.sh", body)
+        self.assertIn("software AVC encoder", body)
+
+    def test_the_script_runs_the_capture_gate_with_the_supplied_apk(self):
+        script = EMULATOR_GATE_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("--apk)", script)
+        self.assertIn("--previous-apk)", script)
+        self.assertIn("versionCode $CURRENT_CODE is not greater", script)
+        self.assertIn("state=stopped", script)
+        self.assertIn("ffprobe", script)
+        self.assertIn("recording.mp4", script)
+
+    def test_publication_waits_for_the_emulator(self):
+        body = job_body("verify")
+        self.assertIn("needs: [prepare, apk, emulator]", body)
+        self.assertIn("needs.emulator.result == 'success'", body)
+
+    def test_the_docs_name_the_emulator_gate_and_its_limits(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("emulator", doc)
+        self.assertIn("API 35", doc)
+        self.assertIn("software AVC encoder", doc)
+        self.assertIn("previous release", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
