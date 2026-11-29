@@ -96,7 +96,8 @@ whose message is a sentence.
 The pixel stream has a sibling on port 7102 while the app's accessibility
 service is enabled: the same screen as a tree, plus the events that caused it.
 The client reads the 44-byte `SSUI` header and its UTF-8 payload, and yields one
-of two objects:
+of two objects. The wire, the consent rule and the redaction rule are the
+contract in [ui-stream.md](ui-stream.md); this section is the consumer.
 
 | message | payload | object |
 |---|---|---|
