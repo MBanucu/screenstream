@@ -143,10 +143,16 @@ class UiRecordTests(unittest.TestCase):
                      if name.name.endswith(".tmp")]
         self.assertEqual([], leftovers)
 
-    def test_the_recording_directory_is_owner_only(self):
+    def test_the_recording_directory_keeps_the_group_bits_adb_pull_needs(self):
+        # UiRecorder used to chmod the directory to 0700, which closed the only
+        # door adb shell has: it is in ext_data_rw, like the parent files dir.
         for key in ("writer_dir", "all_dir", "ceiling_dir"):
             mode = self.directory(key).stat().st_mode & 0o777
-            self.assertEqual(0o700, mode, "%s is %o, not 700" % (key, mode))
+            self.assertEqual(0o050, mode & 0o050,
+                             "%s is %o; group read/execute are gone" % (key, mode))
+        # The writer was handed an existing 0770 directory and did not narrow it.
+        self.assertEqual(0o770, self.directory("writer_dir").stat().st_mode & 0o777)
+        self.assertEqual("rwxrwx---", self.summary["writer_dir_mode"])
 
     def test_the_event_line_is_the_wire_payload(self):
         directory = self.directory("writer_dir")
@@ -297,6 +303,9 @@ class UiRecordTests(unittest.TestCase):
         self.assertIn("events.ndjson", app)
         self.assertIn('adb pull "/sdcard/Android/data/$PKG/files/ui"', app)
         self.assertIn("--method ui_record", app)
+        self.assertNotIn("owner-only", app)
+        self.assertIn("ext_data_rw", app)
+        self.assertIn("Android 11", app)
 
 
 if __name__ == "__main__":

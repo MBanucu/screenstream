@@ -306,7 +306,6 @@ public final class UiRecorder {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("could not create directory " + directory);
         }
-        privateDirectory(directory);
         if (truncate) {
             deleteRecordingFiles(directory);
         }
@@ -350,16 +349,6 @@ public final class UiRecorder {
         writer.start();
         LOG.info("ui record started in " + directory + " (" + formatLabel()
                 + ", " + maxBytes + " bytes)");
-    }
-
-    /** The directory as private as external storage allows. */
-    private static void privateDirectory(File directory) {
-        directory.setReadable(false, false);
-        directory.setWritable(false, false);
-        directory.setExecutable(false, false);
-        directory.setReadable(true, true);
-        directory.setWritable(true, true);
-        directory.setExecutable(true, true);
     }
 
     private static void deleteRecordingFiles(File directory) {

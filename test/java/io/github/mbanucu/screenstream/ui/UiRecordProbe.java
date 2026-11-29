@@ -6,10 +6,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import io.github.mbanucu.control.Args;
 import io.github.mbanucu.control.Reply;
@@ -54,9 +57,17 @@ public final class UiRecordProbe {
     /** Index, events, latest, all three encodings and redaction. */
     private static void writer(File root) throws Exception {
         File jsonDir = new File(root, "json/ui");
+        // An existing 0770 directory, like the app's own external files tree:
+        // starting a recording must not narrow it below the group bits, or
+        // adb shell (in ext_data_rw) can no longer pull the run.
+        Files.createDirectories(jsonDir.toPath());
+        Files.setPosixFilePermissions(jsonDir.toPath(),
+                PosixFilePermissions.fromString("rwxrwx---"));
         UiRecorder recorder = UiRecorder.start(jsonDir,
                 Collections.singletonList(UiFormat.JSON), 8L * 1024 * 1024, true, 0);
         check(recorder.recording(), "the json recorder did not start");
+        checkGroupAccess(jsonDir, "json recording directory");
+        note("writer_dir_mode", mode(jsonDir));
         UiEvent event = event(97123456789100L, 97123457L, 2048,
                 "TYPE_WINDOW_CONTENT_CHANGED", 7, 42);
         Files.write(new File(root, "expected-event.ndjson").toPath(),
@@ -87,6 +98,7 @@ public final class UiRecordProbe {
         File allDir = new File(root, "all/ui");
         UiRecorder all = UiRecorder.start(allDir, Arrays.asList(
                 UiFormat.XML, UiFormat.JSON, UiFormat.TEXT), 8L * 1024 * 1024, true, 0);
+        checkGroupAccess(allDir, "all-formats recording directory");
         all.record(snapshot(43, 97123456810000L, 97123459L), UiTrigger.START,
                 Collections.emptyList());
         all.awaitIdle();
@@ -151,6 +163,7 @@ public final class UiRecordProbe {
         long max = 4000;
         UiRecorder recorder = UiRecorder.start(dir, Collections.singletonList(UiFormat.JSON),
                 max, true, 0);
+        checkGroupAccess(dir, "ceiling recording directory");
         int written = 0;
         for (int i = 0; i < 100 && recorder.recording(); i++) {
             UiSnapshot snapshot = snapshot(100 + i, 97123457000000L + i * 1_000_000L,
@@ -403,6 +416,20 @@ public final class UiRecordProbe {
         if (!condition) {
             throw new AssertionError(message);
         }
+    }
+
+    /** Group read and execute must survive a recording start. */
+    private static void checkGroupAccess(File directory, String label) throws IOException {
+        Set<PosixFilePermission> permissions =
+                Files.getPosixFilePermissions(directory.toPath());
+        check(permissions.contains(PosixFilePermission.GROUP_READ)
+                        && permissions.contains(PosixFilePermission.GROUP_EXECUTE),
+                label + " lost its group bits: " + PosixFilePermissions.toString(permissions));
+    }
+
+    private static String mode(File directory) throws IOException {
+        return PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(directory.toPath()));
     }
 
     private static void eq(Object expected, Object actual) {
