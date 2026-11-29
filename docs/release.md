@@ -222,7 +222,7 @@ before retrying; the table says what already exists.
 | failed stage | what is left behind | what to do |
 |---|---|---|
 | `prepare` | nothing, or a draft with no assets | fix the tag/version/prerelease problem, then re-run. Nothing was uploaded. |
-| `maven-central` | possibly `android-control-surface` only, or neither | fix the cause and run `gh workflow run release.yml -f tag=<tag> -f target=maven`. `publish.sh` prints `already-published` for the artifact that made it, so only the missing one is uploaded. Central is permanent: never change what an existing coordinate means. |
+| `maven-central` | possibly `android-control-surface` only, or neither | fix the cause and run `gh workflow run release.yml -f tag=<tag> -f target=maven`. `publish.sh` prints `already-published` for the artifact that made it, so only the missing one is uploaded. A `--wait` timeout is not a failed release: it names the state and elapsed time, and the deployment may still be publishing, so check it with `bash publish.sh --status <id>` before retrying. Central is permanent: never change what an existing coordinate means. |
 | `pypi` | both Maven artifacts PUBLISHED, maybe one PyPI file | Maven is done; re-dispatch `target=pypi`. Files already uploaded are skipped, so a partial upload completes instead of failing on the duplicate. A file that exists with different content still cannot be replaced: raise the version for the fix. |
 | `apk` | both registries published, draft has no APK | fix the APK job and re-dispatch `target=apk`; the upload uses `--clobber`, so a partial attach is replaced. The draft stays unpublished. |
 | `emulator` | the draft APK exists but is unproven | fix the cause, re-dispatch `target=apk` (or `target=all` for a full re-check). Do not publish around it: this is the install/update/capture proof. |
@@ -238,6 +238,13 @@ for one that is already there, so the safe retry is the same dispatch:
 ```bash
 gh workflow run release.yml -f tag=v0.4.0 -f target=maven
 ```
+
+`--wait` gives each deployment 1800 s and polls every 5 s. Most of that budget
+is Central's own `VALIDATED → PUBLISHED` sync, which is the slowest part of the
+portal and took 566.1 s for screenstream on 0.4.0; the budget is at least twice
+the worst wait observed. A timeout therefore does not mean the release failed:
+the message says the deployment may still be publishing and names
+`bash publish.sh --status <id>`, which is the answer before any retry.
 
 If the control surface published and screenstream did not, this publishes only
 screenstream. If the POM named the wrong dependency version, Central already has

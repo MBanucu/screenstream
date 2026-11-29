@@ -580,5 +580,70 @@ class FinishDispatchTests(unittest.TestCase):
         self.assertIn("target=finish", doc)
 
 
+PUBLISH_SCRIPT = ROOT / "publish.sh"
+
+
+def publish_script():
+    return PUBLISH_SCRIPT.read_text(encoding="utf-8")
+
+
+class MavenWaitBudgetTests(unittest.TestCase):
+    """A slow Central day must not fail a release that is publishing (#92).
+
+    The 0.4.0 release waited 443.8 s and 566.1 s for ``PUBLISHED`` against a
+    900 s budget, and spent 15.3 s in each ``VALIDATING`` phase because a state
+    change cost up to one 15 s poll. These are text checks on ``publish.sh``;
+    nothing here talks to the portal.
+    """
+
+    def test_the_budget_is_twice_the_worst_wait_observed(self):
+        script = publish_script()
+        self.assertIn("wait_for=${WAIT_TIMEOUT:-1800}", script)
+        self.assertNotIn("wait_for=${WAIT_TIMEOUT:-900}", script)
+        self.assertIn("twice the worst wait", script,
+                      "the budget's comment must say why 1800 s was chosen")
+        self.assertIn("566.1", script,
+                      "the comment must name the worst wait it is twice")
+        budget = script.index("wait_for=${WAIT_TIMEOUT:-1800}")
+        comment = script[script.rindex("\n\n", 0, budget):budget]
+        self.assertIn("Central", comment,
+                      "the comment must say Central's sync is the slow part")
+
+    def test_the_poll_interval_is_five_seconds(self):
+        script = publish_script()
+        self.assertIn("delay=${WAIT_INTERVAL:-5}", script)
+        self.assertNotIn("delay=${WAIT_INTERVAL:-15}", script)
+        self.assertIn("WAIT_INTERVAL      seconds between --wait polls (default 5)",
+                      script)
+        self.assertIn("WAIT_TIMEOUT       seconds --wait gives the portal (default 1800)",
+                      script)
+
+    def test_a_timeout_says_the_deployment_may_still_be_publishing(self):
+        script = publish_script()
+        start = script.index('if [ $((SECONDS - started)) -ge "$wait_for" ]')
+        block = script[start:script.index("\n        fi", start)]
+        self.assertIn("is still $state", block, "the message must name the state")
+        self.assertIn("$((SECONDS - started))", block,
+                      "the message must name the elapsed time")
+        self.assertIn("may still be publishing", block)
+        self.assertIn("not a failed release", block)
+        self.assertIn("--status $id", block)
+        self.assertNotIn("FAILED", block,
+                         "a timeout must not read like the FAILED state")
+
+    def test_failed_and_published_still_end_the_wait(self):
+        script = publish_script()
+        self.assertIn("deployment $id FAILED validation; nothing was published",
+                      script)
+        self.assertIn("deployment $id is PUBLISHED", script)
+
+    def test_the_runbook_names_the_budget_and_the_status_check(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("1800", doc)
+        self.assertIn("566.1", doc)
+        self.assertIn("--status <id>", doc)
+        self.assertIn("not a failed release", doc)
+
+
 if __name__ == "__main__":
     unittest.main()

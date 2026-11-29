@@ -31,8 +31,8 @@
 #   SETTINGS           a different settings.xml to read that server from
 #   CENTRAL_REPO       published repository checked before an upload, so a re-run
 #                      reports what is already out instead of failing on it
-#   WAIT_TIMEOUT       seconds --wait gives the portal (default 900)
-#   WAIT_INTERVAL      seconds between --wait polls (default 15)
+#   WAIT_TIMEOUT       seconds --wait gives the portal (default 1800)
+#   WAIT_INTERVAL      seconds between --wait polls (default 5)
 #   GRADLE_PUBLISH     take the artifacts from the Gradle build's repository layout
 #                      instead of build.sh, which is the only route that includes
 #                      the .module file
@@ -149,9 +149,16 @@ else:
     # spinning until the timeout. So every state has an answer: release a
     # VALIDATED deployment (the same POST --publish makes), keep polling the
     # transient ones, and stop on the two that are final.
+    # 1800 s is at least twice the worst wait ever observed: screenstream took
+    # 566.1 s in the 0.4.0 release. Nearly all of that is Central syncing a
+    # VALIDATED deployment to PUBLISHED, which is the slowest part of the portal
+    # and not something this loop can hurry; a slower day must not fail a
+    # release that is publishing correctly. A 5 s interval makes each state
+    # change cost one poll instead of a fixed 15 s, while a whole wait is still
+    # only a few dozen requests.
     started=$SECONDS
-    wait_for=${WAIT_TIMEOUT:-900}
-    delay=${WAIT_INTERVAL:-15}
+    wait_for=${WAIT_TIMEOUT:-1800}
+    delay=${WAIT_INTERVAL:-5}
     while :; do
         state=$(status | python3 -c \
             'import json, sys; print(json.load(sys.stdin)["deploymentState"])')
@@ -173,7 +180,8 @@ else:
                 ;;
         esac
         if [ $((SECONDS - started)) -ge "$wait_for" ]; then
-            echo "deployment $id is still $state after ${wait_for}s" >&2
+            echo "deployment $id is still $state after $((SECONDS - started))s" >&2
+            echo "it may still be publishing; this is not a failed release" >&2
             echo "check it with: bash $0 --status $id" >&2
             exit 1
         fi
