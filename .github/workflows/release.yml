@@ -327,6 +327,28 @@ jobs:
             echo "Both artifacts are PUBLISHED on Maven Central, or already were."
           } >>"$GITHUB_STEP_SUMMARY"
 
+      # The bundle is what was signed and uploaded. Keeping it on the run makes
+      # the audit possible after Central has permanently accepted it.
+      - name: Keep the signed Maven bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-bundles
+          path: out/*-bundle.zip
+          retention-days: 90
+          if-no-files-found: error
+
+      # The AARs and their sources/javadoc are attached to the GitHub release too,
+      # so one page carries all three user-facing artifacts.
+      - name: Keep the AARs for the release page
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-artifacts
+          path: |
+            build/m2repo/io/github/mbanucu/screenstream/${{ needs.prepare.outputs.version }}/*
+            android-control-surface/build/m2repo/io/github/mbanucu/android-control-surface/${{ needs.prepare.outputs.version }}/*
+          retention-days: 90
+          if-no-files-found: error
+
   # The Python client is the same release as the AAR: one tag, one version.
   #
   # This uses PyPI trusted publishing, so there is no PYPI_TOKEN secret. Two
@@ -384,6 +406,17 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+
+      # The wheel and sdist belong on the release page as well; this is the one
+      # place a user can get the APK, the AARs and the client together.
+      - name: Keep the client distribution
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-dist
+          path: dist/*
+          retention-days: 90
+          if-no-files-found: error
 
   # The signed APK is an asset of the same draft. It waits for both registries,
   # so a release page never shows an app for a release whose libraries failed.
@@ -763,12 +796,96 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # The release page is the one place to get all three surfaces: the APK, both
+  # AARs (with sources and javadoc), and the client wheel and sdist, plus one
+  # checksum file and an SBOM. Build provenance ties a download to this workflow.
+  assets:
+    name: attach artifacts and provenance
+    needs: [prepare, maven-central, pypi, apk]
+    if: ${{ !cancelled() && needs.apk.result == 'success' && needs.maven-central.result == 'success' && needs.pypi.result == 'success' && (github.event_name == 'push' || inputs.target == 'all') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # actions/attest-build-provenance signs with the workflow identity.
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Download the built AARs
+        uses: actions/download-artifact@v4
+        with:
+          name: maven-artifacts
+          path: assets
+
+      - name: Download the client distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: client-dist
+          path: assets
+
+      - name: Download the attached APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download "$TAG" --dir assets --clobber \
+            --pattern "screenstream-$VERSION.apk*"
+
+      - name: Generate the SBOM
+        run: |
+          set -euo pipefail
+          # A component inventory with per-file SHA-256, not a transitive graph:
+          # Central's and PyPI's signatures remain the library-level authority.
+          mapfile -t files < <(find assets -maxdepth 1 -type f -print | sort)
+          python3 tools/sbom.py "$VERSION" \
+            "assets/screenstream-$VERSION-sbom.cdx.json" "${files[@]}"
+
+      - name: Write one checksum file
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/screenstream-$VERSION-checksums.txt"
+          while read -r file; do
+            ( cd assets && sha256sum "$file" )
+          done < <(find assets -maxdepth 1 -type f -printf '%f\n' | sort) > "$tmp"
+          mv "$tmp" "assets/screenstream-$VERSION-checksums.txt"
+          cat "assets/screenstream-$VERSION-checksums.txt" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the APK, AARs and wheel
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            assets/screenstream-${{ needs.prepare.outputs.version }}.apk
+            assets/screenstream-${{ needs.prepare.outputs.version }}.aar
+            assets/android-control-surface-${{ needs.prepare.outputs.version }}.aar
+            assets/screenstream_client-*.whl
+
+      - name: Attach every artifact to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" assets/* --clobber
+          {
+            echo "### release assets for $TAG"
+            find assets -maxdepth 1 -type f -printf '%f\n' | sort | sed 's/^/- /'
+            echo
+            echo "Verify a download with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+          } >>"$GITHUB_STEP_SUMMARY"
+
   # A green upload only proves the upload was accepted. This stage reads the
   # draft back before anything is published; it grows with the fetch-back issue.
   verify:
     name: verify the draft
-    needs: [prepare, apk, emulator]
-    if: ${{ !cancelled() && needs.apk.result == 'success' && needs.emulator.result == 'success' }}
+    needs: [prepare, apk, emulator, assets]
+    if: ${{ !cancelled() && needs.apk.result == 'success' && needs.emulator.result == 'success' && needs.assets.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -982,6 +1099,26 @@ jobs:
             echo "- signer SHA-256 \`$signer\` matches release/keystore.sha256"
             echo "- versionName \`$name\`, versionCode \`$code\`"
             echo "- control provider is declared"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # One checksum file proves every asset on the page, not just the APK.
+      - name: Every attached asset matches the combined checksum
+        if: ${{ needs.assets.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.prepare.outputs.tag }}"
+          version="${{ needs.prepare.outputs.version }}"
+          dir="$RUNNER_TEMP/release-assets/all"
+          mkdir -p "$dir"
+          gh release download "$tag" --dir "$dir" --clobber
+          ( cd "$dir" && sha256sum -c "screenstream-$version-checksums.txt" )
+          count=$(find "$dir" -maxdepth 1 -type f | wc -l)
+          {
+            echo "### release asset checksums"
+            echo "- $count asset(s) verified against \`screenstream-$version-checksums.txt\`"
+            echo "- include: APK, both AARs with sources/javadoc, wheel, sdist, SBOM"
           } >>"$GITHUB_STEP_SUMMARY"
 
   # Publication is the last job, and only after verify read every asset back. A
