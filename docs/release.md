@@ -126,7 +126,9 @@ work.
 
 ## Release checklist
 
-One number, one tag, and Maven before PyPI:
+One number, one tag, and Maven before PyPI. The client wheel carries all three
+console scripts -- `screenstream-stream`, `screenstream-fmp4` and
+`screenstream-ui` -- and CI checks that each one starts:
 
 1. **Bump the version** in `gradle/libs.versions.toml` (`projectVersion`) and in
    `client/pyproject.toml`. They must agree; `test/test_client.py` fails if they

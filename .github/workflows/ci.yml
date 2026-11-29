@@ -47,6 +47,7 @@ jobs:
           python3 -m pip install --no-deps -e client
           screenstream-stream --help >/dev/null
           screenstream-fmp4 --help >/dev/null
+          screenstream-ui --help >/dev/null
           python3 -c "import screenstream_client; print('client', screenstream_client.PROTOCOL_VERSION)"
 
       - name: Android SDK

@@ -91,6 +91,75 @@ frame or `None`; `read_fmp4(source)` yields the complete boxes of an init
 segment or a saved file. An unknown protocol major raises a `ProtocolError`
 whose message is a sentence.
 
+## The UI stream: snapshots and events
+
+The pixel stream has a sibling on port 7102 while the app's accessibility
+service is enabled: the same screen as a tree, plus the events that caused it.
+The client reads the 44-byte `SSUI` header and its UTF-8 payload, and yields one
+of two objects:
+
+| message | payload | object |
+|---|---|---|
+| snapshot, `format=json` | the JSON tree `ui` writes | `Snapshot` with a `UiNode` root |
+| snapshot, `format=xml` | the `uiautomator` `hierarchy` document | `Snapshot` with an `ElementTree` element and a `UiNode` root |
+| snapshot, `format=text` | one visible label per line | `Snapshot` with `.lines` |
+| event | the `events.ndjson` JSON line | `Event` |
+
+All three snapshot renderings come from one `revision`; a password node is
+empty in every one. `device_ns` is the elapsed-realtime clock the pixel frames
+use, so a snapshot and a frame with the same `device_ns` are the same moment.
+
+```python
+from screenstream_client.ui import Event, Snapshot, UiStream
+
+with UiStream("127.0.0.1", 7102, format="json") as ui:
+    for message in ui:
+        if isinstance(message, Snapshot):
+            print(message.revision, message.device_ns)
+            print(message.root.text_of(text="Continue"))
+            print(message.root.find(id="org.example:id/button").bounds)
+            print(message.describe())          # the text format, from json
+        elif isinstance(message, Event):
+            print(message.type_name, message.snapshot)  # revision or None
+```
+
+`UiNode.find(id=..., cls=..., text=..., desc=..., contains=False)` walks the
+tree in document order and returns the first match; `find_all` returns every
+one; `text_of(...)` returns the matched node's text, else its description, and
+`describe()` renders the text format. `Snapshot.tree` is a `UiNode` for `json`,
+an `ElementTree` element for `xml` (also `Snapshot.xml_root`), and the lines for
+`text`; `Snapshot.root` is the `UiNode` for both `json` and `xml`, so the same
+query works on either.
+
+`UiStream` reconnects when the source drops and keeps reading: the server sends
+its current snapshot on attach, and the client skips any snapshot whose
+`revision` is not newer than the last one it yielded. An event's `snapshot`
+names that revision, or is `None` when the burst was coalesced. A major version
+other than 1 raises `UiProtocolError` and is not retried; a frame with a flag
+bit this client does not know is skipped, so a newer server can add a message
+kind without breaking the reader. A frame that stops mid-header or mid-payload
+raises `TruncatedFrame`, which the reconnect loop treats exactly like a clean
+close.
+
+The command-line client prints one snapshot by default, follows events with
+`--follow`, and writes the app's recording layout with `--out`:
+
+```bash
+screenstream-ui --port 7102 --format json --count 1
+screenstream-ui --follow --format text --timeout 0
+screenstream-ui --follow --out out/ui --format json --timeout 60
+```
+
+`--count N` stops after N snapshots (default 1); `--follow` prints one line per
+event with its revision until `--timeout` expires (`0` runs until interrupted).
+`--out DIR` writes into DIR the same files the app's recorder writes: `DIR` is
+the `<files>/ui` directory, with `index.csv`, `events.ndjson`,
+`ui-NNNNN.<ext>` and `latest.<ext>`. A refused port exits non-zero with the
+address and the operating system's reason. The offline tests use a scripted
+loopback server; the live test is skipped unless `SCREENSTREAM_UI=1`, because
+enabling the accessibility service is a person's act and the emulator CI cannot
+do it.
+
 ## Publishing: PyPI, for the client
 
 The client and the AAR are one release with one version. `client/pyproject.toml`
