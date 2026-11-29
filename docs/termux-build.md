@@ -18,7 +18,7 @@ this repository's: the version catalog, which artifact depends on which, and the
 app's three source roots.
 
 ```bash
-third_party/termux-apkbuild/bin/apkbuild version   # termux-apkbuild 1.1.0
+third_party/termux-apkbuild/bin/apkbuild version   # termux-apkbuild 1.2.1
 ( cd third_party/termux-apkbuild && sha256sum -c SHA256SUMS )
 bash build.sh
 ```
@@ -26,7 +26,7 @@ bash build.sh
 To update the tool, check out the tag, then vendor over this copy:
 
 ```bash
-git -C ../termux-apkbuild checkout v1.1.0
+git -C ../termux-apkbuild checkout v1.2.1
 ../termux-apkbuild/bin/apkbuild-vendor third_party/termux-apkbuild
 bash build.sh                                     # the AAR and APK must be unchanged in shape
 ```

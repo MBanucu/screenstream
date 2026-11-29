@@ -11,7 +11,7 @@
 #
 # License: GPL-3.0-or-later. See LICENSE.
 
-APKBUILD_VERSION=1.1.0
+APKBUILD_VERSION=1.2.1
 
 # Resolved by apkbuild_init; empty until then.
 APKBUILD_SDK=""
@@ -51,8 +51,8 @@ Usage:
   apkbuild tool    NAME                  # resolved aapt2|d8|zipalign|apksigner|javac
   apkbuild apk     --manifest FILE --sources DIR [--sources DIR]... --out FILE
                    [--res DIR] [--assets DIR] [--jni DIR] [--classpath PATH]...
-                   [--min-sdk N] [--target-sdk N] [--version-code N]
-                   [--version-name S] [--release N] [--abi ABI]...
+                   [--include JAR]... [--jni-name NAME] [--min-sdk N] [--target-sdk N]
+                   [--version-code N] [--version-name S] [--release N] [--abi ABI]...
   apkbuild aar     --manifest FILE --sources DIR [--sources DIR]... --out DIR
                    --group G --artifact A --version V
                    [--res DIR] [--classpath PATH]... [--release N]
@@ -396,7 +396,8 @@ apkbuild_do_link() {
     fi
     mkdir -p "$javadir"
     local -a asset_args=()
-    [ -n "$assets" ] && asset_args=(--assets "$assets")
+    # aapt2 spells the asset directory -A; there is no --assets flag.
+    [ -n "$assets" ] && asset_args=(-A "$assets")
     apkbuild_note "aapt2 link -> $out"
     "$APKBUILD_AAPT2" link -o "$out" \
         -I "$APKBUILD_ANDROID_JAR" \
@@ -626,18 +627,20 @@ apkbuild_cmd_sign() {
 }
 
 apkbuild_cmd_apk() {
-    local manifest="" resdir="" assets="" jnidir="" out=""
+    local manifest="" resdir="" assets="" jnidir="" jniname="" out=""
     local min_sdk="" target_sdk="" version_code=1 version_name="1.0"
     local release=${JAVA_RELEASE:-17} abi=arm64-v8a
-    local -a sources=() classpath=() abis=()
+    local -a sources=() classpath=() abis=() includes=()
     while [ $# -gt 0 ]; do
         case $1 in
             --manifest) manifest=${2:?}; shift 2 ;;
             --sources) sources+=("${2:?}"); shift 2 ;;
             --classpath) classpath+=("${2:?}"); shift 2 ;;
+            --include) includes+=("${2:?}"); shift 2 ;;
             --res) resdir=${2:?}; shift 2 ;;
             --assets) assets=${2:?}; shift 2 ;;
             --jni) jnidir=${2:?}; shift 2 ;;
+            --jni-name) jniname=${2:?}; shift 2 ;;
             --abi) abi=${2:?}; shift 2 ;;
             --out) out=${2:?}; shift 2 ;;
             --min-sdk) min_sdk=${2:?}; shift 2 ;;
@@ -652,6 +655,10 @@ apkbuild_cmd_apk() {
     [ -n "$manifest" ] || apkbuild_die "apk: --manifest is required"
     [ ${#sources[@]} -gt 0 ] || apkbuild_die "apk: --sources is required"
     [ -n "$out" ] || apkbuild_die "apk: --out is required"
+    local include
+    for include in ${includes[@]+"${includes[@]}"}; do
+        [ -f "$include" ] || apkbuild_die "apk: no jar to include at $include"
+    done
     apkbuild_tools
     min_sdk=${min_sdk:-$(apkbuild_manifest_min_sdk "$manifest")}
     min_sdk=${min_sdk:-24}
@@ -672,14 +679,19 @@ apkbuild_cmd_apk() {
     [ -d "$work/gen" ] && compile_sources+=("$work/gen")
     apkbuild_do_compile "$work/classes" "$release" "$classpath_path" "${compile_sources[@]}"
     apkbuild_jar_from "$work/classes" "$work/classes.jar"
+    # --include jars are dexed into the APK, which is what a Gradle app does
+    # with an `implementation` dependency; --classpath only resolves names.
     apkbuild_do_dex "$work/classes.jar" "$work/dex" "$min_sdk" \
-        "$(apkbuild_join_path ${classpath[@]+"${classpath[@]}"})"
+        "$(apkbuild_join_path ${classpath[@]+"${classpath[@]}"})" \
+        ${includes[@]+"${includes[@]}"}
 
     if [ -n "$jnidir" ]; then
         [ -d "$jnidir" ] || apkbuild_die "apk: no JNI directory at $jnidir"
         command -v clang >/dev/null 2>&1 || apkbuild_die "apk: --jni needs clang"
-        local libname
-        libname=$(basename "$jnidir" | tr '-' '_')
+        # A sample keeps its C under jni/ and names the library after the app, so
+        # the name is not always the directory's.
+        local libname=${jniname:-$(basename "$jnidir")}
+        libname=$(printf '%s' "$libname" | tr '-' '_')
         mkdir -p "$work/lib/$abi"
         apkbuild_note "clang $abi -> lib$libname.so"
         clang --target="${abi}-linux-android$min_sdk" -fPIC -shared -O2 \
