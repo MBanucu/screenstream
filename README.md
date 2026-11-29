@@ -38,6 +38,7 @@ One line per surface; each page starts from the same place.
 | [docs/control-surface.md](docs/control-surface.md) | integrator | the frozen control contract, schema 1 |
 | [docs/release.md](docs/release.md) | maintainer | the two builds, the APK release, a release checklist |
 | [docs/termux-build.md](docs/termux-build.md) | on-device builder | Gradle on Termux, measured build times |
+| [docs/ui-stream.md](docs/ui-stream.md) | test author | the accessibility tree and events on 7102: consent, redaction, the wire; off by default |
 | [docs/limits.md](docs/limits.md) | everyone | the limits, and the follow-ups around the control surface |
 
 ## Consent

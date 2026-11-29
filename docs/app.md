@@ -165,7 +165,8 @@ The accessibility service is the UI stream's source. It is declared by the app
 but never enabled by install, by `start` or by a control method: turn it on in
 **Settings → Accessibility → Screen stream UI** (or with the documented
 secure-settings recipe) before using these. With it off, `ui` answers
-`state=failed` and `why=accessibility off` and changes nothing.
+`state=failed` and `why=accessibility off` and changes nothing. The consent,
+redaction and wire contract is in [ui-stream.md](ui-stream.md).
 
 ```bash
 AUTH=content://io.github.mbanucu.screenstream.control
@@ -189,7 +190,8 @@ adb shell content call --uri $AUTH --method ui_stop
 
 `ui` takes `format:s:xml|json|text` (default `xml`), `to:s:<path>` and
 `scope:s:app|all` (default `app`, the app in front and its own dialogs; `all`
-includes system windows such as a battery dialog). Without `to` it writes
+includes other packages' windows such as the projection permission dialog).
+Without `to` it writes
 `files/ui/snapshot.<ext>` in the app's external files directory
 (`Android/data/<package>/files/ui/`), which `adb pull` can read; a relative `to`
 is under that directory, and an absolute `to` must be inside the app's files or
@@ -311,7 +313,7 @@ bytes `ui` writes for that format; an event payload is exactly the JSON line
 | 4 | 2 | version `1`; a reader refuses another major version |
 | 6 | 2 | flags: bit 0 snapshot, bit 1 event; other bits are ignored |
 | 8 | 8 | `device_ns`: elapsed realtime at the read, or event receipt |
-| 16 | 8 | `event_time_ms`: uptime; `0` when not from an event |
+| 16 | 8 | `event_time_ms`: the latest event's uptime, or the read's; `0` before any event |
 | 24 | 8 | `revision`: monotonic; `0` for an event that caused no snapshot |
 | 32 | 4 | format: `0` xml, `1` json, `2` text, `3` event-json |
 | 36 | 4 | type: the `AccessibilityEvent` type, `0` for a snapshot |
@@ -320,7 +322,7 @@ bytes `ui` writes for that format; an event payload is exactly the JSON line
 
 A wrong magic or version is refused before the payload is read; a new field is a
 version 2 header, never a reinterpretation of version 1. The full protocol,
-consent and redaction contract is in #34.
+consent and redaction contract is in [ui-stream.md](ui-stream.md).
 
 Fan-out is one read and one encode per revision, copied to every subscriber. A
 subscriber that falls behind loses the middle: its snapshot mailbox keeps only
@@ -599,6 +601,13 @@ time. Three ways to answer it, in decreasing order of honesty:
    record blind. A standing grant is fine for a test phone, wrong for anything
    shipped: while it is set, anything able to start the activity can capture the
    screen with no tap and no visible consent.
+
+The UI stream has a second, separate consent. Its accessibility service is also
+declared and off by default, and enabling it is a **standing grant**: while it is
+on, it reads every window's text with no prompt, not just the app's. The pixel
+capture's per-session dialog does not cover it, and the two are independent. The
+contract — what it sees, what is redacted, and how to restore the phone — is in
+[ui-stream.md](ui-stream.md).
 
 ## See also
 

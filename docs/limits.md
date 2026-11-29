@@ -11,6 +11,11 @@ pages.
 - No audio, no file output: this is a source, and a recorder is a different tool.
 - `scale=2` is the compositor's, not a downscale afterwards, so it is cheap; there is
   nothing between full size and half size.
+- The UI stream is the other half: frames are pixels, the UI stream is the
+  accessibility tree, and neither is the other. It is **off by default** — no
+  accessibility grant, no listener — and while enabled it is the app's one
+  service and one loopback port, **7102**. A `FLAG_SECURE` window withholds both
+  the tree and the pixels. [ui-stream.md](ui-stream.md) is the contract.
 
 ## Follow-ups for the control surface
 
@@ -32,4 +37,4 @@ not finished:
 
 ## See also
 
-[README](../README.md) · [client](client.md) · [app](app.md) · [library](library.md) · [control surface](control-surface.md) · [release](release.md) · [Termux build](termux-build.md) · [limits](limits.md)
+[README](../README.md) · [client](client.md) · [app](app.md) · [library](library.md) · [control surface](control-surface.md) · [release](release.md) · [Termux build](termux-build.md) · [UI stream](ui-stream.md) · [limits](limits.md)

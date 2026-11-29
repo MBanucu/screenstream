@@ -70,6 +70,44 @@ display — a VFR stream cannot say that again, so a consumer that starts on a s
 screen should sample the screen itself once and label what it saw with
 `frameNumber()`.
 
+## The UI stream, as a library
+
+The accessibility source is in the AAR too. `io.github.mbanucu.screenstream.ui.UI`
+is the whole API; it returns plain data and never asks for a permission. With the
+service off, `available()` is false, `current()` is null and nothing else changes.
+Enabling is the system's accessibility settings screen, not a call.
+
+```java
+import io.github.mbanucu.screenstream.ui.*;
+
+if (UI.available()) {
+    UiSnapshot latest = UI.current();          // the last revision, or null
+    UiSnapshot now = UI.snapshot();            // read synchronously, on this thread
+    UiSnapshot all = UI.snapshot("all", true); // every window, system bars too
+    String json = UI.encode(now, UiFormat.JSON);
+    String xml = UI.encode(now, UiFormat.XML);
+    String text = UI.encode(now, UiFormat.TEXT);
+
+    UI.subscribe(snapshot -> {
+        // called on the service's worker thread after every new revision
+    });
+}
+```
+
+`UI.snapshot()` is for a caller already on a worker thread: it reads the
+accessibility tree on the calling thread and returns the same `UiSnapshot` the
+live stream sends. All three encodings come from that one snapshot, so a password
+node is empty in each and every format, and `device_ns` is the elapsed-realtime
+clock the pixel frames use. `UI.events()` is the bounded event ring. A listener
+that blocks delays the producer, so a consumer that cannot keep up should keep the
+latest snapshot and return; the contract is latest wins. `UiClient` is the
+socket-side helper for a JVM caller: `UiClient.connect(port, timeoutMs)` and
+`read(timeoutMs)` return one `UiWire.Message` with its header, on the same wire
+as the Python client.
+
+The model, consent and wire are in [ui-stream.md](ui-stream.md); the app that
+drives the same code is in [app.md](app.md).
+
 ## The control surface, as a library
 
 The provider base and its ordered-broadcast twin are a separate AAR, so another
