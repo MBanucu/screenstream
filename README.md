@@ -28,10 +28,15 @@ One line per surface; each page starts from the same place.
 | The app | `bash build.sh apk && adb install -r out/screenstream-app.apk` |
 | The library | `implementation("io.github.mbanucu:screenstream:0.3.0")` |
 
+The version in these lines is bumped by the release script
+(`tools/release.sh`, [#68](https://github.com/MBanucu/screenstream/issues/68));
+[docs/README.md](docs/README.md) says which surfaces it covers.
+
 ## Where to go
 
 | page | audience | what it covers |
 |---|---|---|
+| [docs/README.md](docs/README.md) | everyone | the index: every page, its surface and its test command |
 | [docs/client.md](docs/client.md) | Python user | the wire format, the client, PyPI publishing |
 | [docs/app.md](docs/app.md) | phone user | install, adb and the control provider, recording, the live H.264 view, Twitch, consent |
 | [docs/library.md](docs/library.md) | app developer | the AAR API, the control-surface library, test frameworks, Maven publishing |
