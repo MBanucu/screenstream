@@ -1,7 +1,11 @@
 package io.github.mbanucu.screenstream.app;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Typeface;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
@@ -10,8 +14,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -21,9 +27,11 @@ import android.widget.TextView;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 import io.github.mbanucu.screenstream.ScreenStream;
+import io.github.mbanucu.screenstream.ui.UiService;
 
 /**
  * The stream, with buttons.
@@ -49,9 +57,12 @@ public final class StreamUiActivity extends Activity {
 
     private static final int REQUEST_CAPTURE = 1;
     private static final long TICK_MS = 500;
+    private static final String UI_WARNING =
+            "Standing grant: no prompt, and it reads every window's text "
+            + "whether or not a capture is running.";
 
     private final Handler ticks = new Handler(Looper.getMainLooper());
-    private TextView state, recordingPath;
+    private TextView state, recordingPath, uiState;
     private Button start, stop, record, stopRecord;
     private CheckBox half;
     private boolean recordWhenLive;
@@ -161,6 +172,29 @@ public final class StreamUiActivity extends Activity {
         recordingPath.setPadding(0, pad / 2, 0, 0);
         column.addView(recordingPath);
 
+        // The UI stream's grant is the system's, not this app's: the row only
+        // reports what the AccessibilityManager says and opens the screen where
+        // a person can make the grant. It never enables or writes anything.
+        TextView uiTitle = new TextView(this);
+        uiTitle.setText("UI stream (accessibility)");
+        uiTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        uiTitle.setPadding(0, pad, 0, 0);
+        column.addView(uiTitle);
+
+        uiState = new TextView(this);
+        uiState.setTextSize(13);
+        uiState.setTypeface(Typeface.MONOSPACE);
+        column.addView(uiState);
+
+        TextView uiWarning = new TextView(this);
+        uiWarning.setText(UI_WARNING);
+        uiWarning.setTextSize(12);
+        column.addView(uiWarning);
+
+        LinearLayout uiRow = row(column);
+        Button uiSettings = button(uiRow, "Accessibility settings");
+        uiSettings.setOnClickListener(view -> openAccessibilitySettings());
+
         ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
         return scroll;
@@ -235,9 +269,53 @@ public final class StreamUiActivity extends Activity {
                 : "Could not start recording (see logcat).");
     }
 
+    /**
+     * The system's accessibility screen, with no data and no component, so the
+     * person chooses what to enable there. This activity cannot toggle the
+     * service: it does not write the secure settings and holds no grant itself.
+     */
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            recordingPath.setText("This device has no accessibility settings screen.");
+        }
+    }
+
+    /**
+     * The system's own answer about our declared service, read from the
+     * AccessibilityManager rather than the secure setting. Called on resume so
+     * coming back from the settings screen shows the grant that was made there.
+     */
+    private void showUiState() {
+        boolean on = false;
+        AccessibilityManager manager =
+                (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+        if (manager != null) {
+            ComponentName service =
+                    new ComponentName(getPackageName(), UiService.class.getName());
+            List<AccessibilityServiceInfo> enabled = manager
+                    .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+            for (AccessibilityServiceInfo info : enabled) {
+                if (info.getResolveInfo() == null
+                        || info.getResolveInfo().serviceInfo == null) {
+                    continue;
+                }
+                ServiceInfo bound = info.getResolveInfo().serviceInfo;
+                if (service.getPackageName().equals(bound.packageName)
+                        && service.getClassName().equals(bound.name)) {
+                    on = true;
+                    break;
+                }
+            }
+        }
+        uiState.setText(on ? "on (test phone only; see the docs)" : "off");
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        showUiState();
         ticks.post(refresh);
     }
 

@@ -34,8 +34,13 @@ it. With it off:
 - pixel capture, recording, the control replies and the permissions are
   exactly today's.
 
-The app has no switch for it. Enabling is the system's own screen: **Settings →
-Accessibility → Screen stream UI → Use service**, or the adb recipe below.
+The app has no switch for it. Its launcher has a **UI stream (accessibility)**
+row that shows `off`, or `on (test phone only; see the docs)` once the system
+has bound the service, and a button that opens
+`Settings.ACTION_ACCESSIBILITY_SETTINGS`; the button lands on the system's
+screen and cannot enable anything. Enabling is the system's own screen:
+**Settings → Accessibility → Screen stream UI → Use service**, or the adb recipe
+below.
 
 ### A standing grant, not per-session consent
 
