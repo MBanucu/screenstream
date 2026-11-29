@@ -64,5 +64,75 @@ class ReleaseWorkflowTests(unittest.TestCase):
                           "%s must name the module metadata" % page.name)
 
 
+FINGERPRINT_FILE = ROOT / "release" / "gpg-fingerprint"
+RELEASE_FINGERPRINT = "2FDFEB31D3D8DE78F3411F97ED7C9674D046992C"
+FINGERPRINT_STEP = "The imported key is the release key"
+
+
+def job_body(name):
+    """The lines under a job, up to the next top-level job or the file's end."""
+    match = re.search(
+        r"^  " + re.escape(name) + r":\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)",
+        workflow(), re.M | re.S)
+    if match is None:
+        raise AssertionError("release.yml has no job named %r" % name)
+    return match.group(1)
+
+
+class ReleaseScopeTests(unittest.TestCase):
+    """Serialized, bounded and least-privilege runs (issue #67)."""
+
+    def test_release_runs_are_serialized_not_cancelled(self):
+        text = workflow()
+        self.assertIn("concurrency:\n  group: release\n  cancel-in-progress: false",
+                      text)
+
+    def test_every_job_is_bounded(self):
+        for name in ("maven-central", "pypi"):
+            self.assertRegex(job_body(name), r"(?m)^    timeout-minutes: [1-9][0-9]*$")
+
+    def test_the_maven_secrets_are_scoped_to_the_maven_environment(self):
+        body = job_body("maven-central")
+        self.assertIn("environment: maven", body)
+        self.assertIn("${{ secrets.SIGNING_KEY }}", body)
+        self.assertIn("${{ secrets.MAVEN_CENTRAL_PASSWORD }}", body)
+        pypi = job_body("pypi")
+        self.assertNotIn("secrets.SIGNING_KEY", pypi)
+        self.assertNotIn("secrets.MAVEN_CENTRAL_PASSWORD", pypi)
+
+    def test_the_release_key_is_pinned(self):
+        self.assertEqual(FINGERPRINT_FILE.read_text(encoding="utf-8").strip(),
+                         RELEASE_FINGERPRINT)
+        body = step_body(FINGERPRINT_STEP)
+        self.assertIn("release/gpg-fingerprint", body)
+        self.assertIn('if [ "$imported" != "$pinned" ]', body)
+        self.assertIn("PGP_KEY", body)
+        # Before the build and the upload, not at the portal.
+        text = workflow()
+        self.assertLess(text.index("Import the signing key"),
+                        text.index(FINGERPRINT_STEP))
+        self.assertLess(text.index(FINGERPRINT_STEP),
+                        text.index("\n      - name: Publish\n"))
+
+    def test_the_default_token_is_read_only(self):
+        text = workflow()
+        head, _, tail = text.partition("concurrency:")
+        self.assertIn("permissions:\n  contents: read", head)
+        # contents: write belongs to the job that writes the release; today that
+        # is apk.yml's attach step, not either job here.
+        self.assertNotIn("contents: write", text)
+        # id-token: write is PyPI trusted publishing only.
+        pypi = job_body("pypi")
+        self.assertIn("id-token: write", pypi)
+        self.assertNotIn("id-token: write", job_body("maven-central"))
+
+    def test_docs_record_the_serialization_and_key_pin(self):
+        doc = " ".join(RELEASE_DOC.read_text(encoding="utf-8").split())
+        self.assertIn("cancel-in-progress: false", doc)
+        self.assertIn("timeout-minutes", doc)
+        self.assertIn("release/gpg-fingerprint", doc)
+        self.assertIn(RELEASE_FINGERPRINT, doc)
+
+
 if __name__ == "__main__":
     unittest.main()

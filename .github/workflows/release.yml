@@ -6,7 +6,12 @@ name: release
 # the deployment. This workflow imports the key and hands it the secrets, so CI and
 # the phone cannot drift into two different release procedures.
 #
-# Secrets (repository settings -> Secrets and variables -> Actions):
+# Secrets (repository settings -> Environments):
+#   maven environment: SIGNING_KEY, SIGNING_PASSWORD (optional), and
+#                      MAVEN_CENTRAL_USERNAME / MAVEN_CENTRAL_PASSWORD
+#   pypi environment:  no secret; PyPI trusted publishing
+# Keeping the signing and portal secrets on the `maven` environment means a run
+# on a feature branch cannot read them even if it dispatches this workflow.
 #   SIGNING_KEY            the armored private key, as gpg --export-secret-keys prints it
 #   SIGNING_PASSWORD       that key's passphrase; optional, and absent for an
 #                          unprotected key such as screenstream's
@@ -36,11 +41,24 @@ on:
 permissions:
   contents: read
 
+# One release at a time. A dispatch and a `published` event for the same tag must
+# not both call `publish.sh --upload`, and a re-run must not cancel the run that
+# is already halfway through: cancel-in-progress is false on purpose.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   maven-central:
     name: publish to Maven Central
     if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'maven' }}
     runs-on: ubuntu-24.04
+    # The portal wait is bounded at 900 s inside publish.sh; the build and the
+    # signing are not, so the job gets a ceiling of its own.
+    timeout-minutes: 60
+    # The signing key and the portal token live on this environment, so only a
+    # job that runs the release workflow on the release ref can read them.
+    environment: maven
     steps:
       # The artifact is built from the tag being released, not from main.
       - uses: actions/checkout@v4
@@ -114,6 +132,26 @@ jobs:
           echo "GNUPGHOME=$GNUPGHOME" >>"$GITHUB_ENV"
           echo "imported $fpr"
 
+      # The secret can hold any key with a matching passphrase; Central checks
+      # the signature against whatever signed, so a wrong key would publish a
+      # release under an identity nobody pinned. Fail before the build, not at
+      # the portal's validation.
+      - name: The imported key is the release key
+        run: |
+          set -euo pipefail
+          pinned=$(tr -d '[:space:]' < release/gpg-fingerprint | tr 'a-f' 'A-F')
+          imported=$(printf '%s' "$PGP_KEY" | tr 'a-f' 'A-F')
+          if [ -z "$pinned" ]; then
+            echo "::error::release/gpg-fingerprint is empty"
+            exit 1
+          fi
+          if [ "$imported" != "$pinned" ]; then
+            echo "::error::the imported key is $imported, the release key is $pinned"
+            echo "SIGNING_KEY must be the key whose fingerprint is in release/gpg-fingerprint."
+            exit 1
+          fi
+          echo "signing with the pinned release key $pinned" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Publish
         env:
           VERSION: ${{ github.event.release.tag_name || inputs.version }}
@@ -183,6 +221,7 @@ jobs:
     needs: maven-central
     if: ${{ !cancelled() && needs.maven-central.result != 'failure' && (github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'pypi') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment: pypi
     permissions:
       contents: read
