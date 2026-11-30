@@ -283,6 +283,56 @@ class RunTests(unittest.TestCase):
         self.assertIn("script:s:tap-text Continue; wait-change 5000", calls)
         self.assertIn('tap-text "Sign in"', calls)
 
+    def test_sequence_keeps_two_word_selectors_in_one_provider_argument(self):
+        with self.make_run() as run:
+            run.start()
+            action = run.sequence("tap-text Settings", "wait-change 5000")
+            run.stop()
+        self.assertEqual(0, action.result)
+        self.assertEqual(2, action.steps)
+        self.assertEqual("tap-text Settings; wait-change 5000",
+                         action.instruction)
+        self.assertEqual(2, self.document()["gestures"][0]["steps"])
+        self.assertIn("'script:s:tap-text Settings; wait-change 5000'",
+                      "\n".join(self.calls()))
+
+    def test_tap_text_keeps_a_multi_word_selector_in_one_argument(self):
+        with self.make_run() as run:
+            run.start()
+            action = run.tap_text("Auto Start Management")
+            run.stop()
+        self.assertEqual(0, action.result)
+        self.assertEqual(1, action.steps)
+        self.assertEqual('tap-text "Auto Start Management"',
+                         action.instruction)
+        self.assertIn('\'script:s:tap-text "Auto Start Management"\'',
+                      "\n".join(self.calls()))
+
+    def test_a_single_word_sequence_still_reaches_the_provider(self):
+        with self.make_run() as run:
+            run.start()
+            action = run.sequence("home")
+            run.stop()
+        self.assertEqual(0, action.result)
+        self.assertEqual(1, action.steps)
+        self.assertEqual("home", action.instruction)
+        self.assertIn("--method ui_sequence --extra script:s:home",
+                      "\n".join(self.calls()))
+
+    def test_the_old_unquoted_argv_reproduces_the_phone_failure(self):
+        with self.make_run() as run:
+            run.start()
+            done = run._exec(
+                "shell", "content", "call", "--uri",
+                "content://io.github.mbanucu.screenstream.control",
+                "--method", "ui_sequence", "--extra",
+                "script:s:home; wait-change 2000")
+            run.stop()
+        self.assertNotEqual(
+            0, done.returncode,
+            "the fake must re-split the way the phone did: the stray "
+            "wait-change command has to fail the call")
+
     def test_a_preexisting_install_is_reinstalled_but_not_removed(self):
         self.init(installed=True)
         with self.make_run() as run:
