@@ -76,3 +76,15 @@ phone but wrong for anything shipped — while it is set, anything able to start
 activity can capture the screen with no tap and no visible consent. The three
 answers, and how the headless recipes use and revoke the app-op, are in
 [docs/app.md](docs/app.md).
+
+## Licence
+
+GPL-3.0-or-later. The full text is in [LICENSE](LICENSE); the SPDX identifier is
+`GPL-3.0-or-later`. Copyright (C) 2026 Michael Banucu.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
