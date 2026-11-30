@@ -39,6 +39,10 @@ with connect("127.0.0.1", 7100) as link:
 device clock's reading for the track's zero from the `udta`/`uuid` box, so a
 frame's device time is `base_ns + pts * 1000`.
 
+Writing a PNG needs `ffmpeg` on `PATH`: the frame is fed to it as raw RGBA on
+stdin. Reading frames, the fMP4 parser and the UI client have no image-library
+dependency.
+
 ## Protocol version
 
 This client speaks screenstream protocol **2.x**. A stream whose major version

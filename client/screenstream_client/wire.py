@@ -300,13 +300,12 @@ def save_png(frame: Frame, path) -> str:
         "-i", "pipe:0", "-frames:v", "1", path,
     ]
     try:
-        result = subprocess.run(argv, input=frame.body,
-                                capture_output=True, text=True)
+        result = subprocess.run(argv, input=frame.body, capture_output=True)
     except FileNotFoundError:
         raise SaveError(
             "screenstream: ffmpeg is not installed, so %s was not written." % path)
     if result.returncode != 0:
         raise SaveError(
             "screenstream: ffmpeg could not write %s: %s"
-            % (path, (result.stderr or "").strip()))
+            % (path, (result.stderr or b"").decode(errors="replace").strip()))
     return path
