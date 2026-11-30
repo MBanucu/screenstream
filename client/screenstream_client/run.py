@@ -48,6 +48,23 @@ settings back to the values read before the run, and writes ``run.json`` even
 when the body raised. A crashed suite therefore still leaves the playable MP4
 and the index behind; a process killed with SIGKILL cannot run that teardown,
 and the MP4 is fragmented so the bytes already on the phone still play.
+
+One run can span processes. ``start`` writes ``run.json``; another process
+resumes it with :meth:`Run.attach` and may call ``mark``, the gesture methods
+and ``stop``; a third process can attach and stop again, which is a no-op
+because the document says the run is already closed::
+
+    # process 1
+    Run(out=out, ...).start()
+    # process 2
+    run = Run.attach(out)
+    run.mark("check:1")
+    run.stop()
+
+``attach`` reads only the documented fields; it does not install, launch or
+grant anything. The record's pin, clock and open/closed state are the contract,
+and a document this client cannot resume raises :class:`RunStateError` naming
+the field or the newer contract version.
 """
 
 from __future__ import annotations
@@ -86,9 +103,28 @@ DEFAULT_SCALE = 2
 
 _ARTIFACT_EXT = {"json": "json", "xml": "xml", "text": "txt"}
 
+#: The ``run.json`` contract this client writes and can resume. An older
+#: document without the key is legacy; a newer one is refused by name.
+RUN_CONTRACT = 1
+
+#: The fields :meth:`Run.attach` needs to mark, act and stop again. Everything
+#: else in ``run.json`` is informational and survives a resume untouched.
+RUN_REQUIRED = (
+    "source", "version", "apk", "apk_sha256", "serial", "state", "record",
+    "ui_record", "recording_from_ns", "marks", "gestures", "snapshots",
+    "artifacts", "restore", "errors",
+)
+
+_RUN_OPEN = ("starting", "running")
+_RUN_CLOSED = ("stopped", "failed")
+
 
 class RunError(RuntimeError):
     """The run could not be started, recorded or stopped."""
+
+
+class RunStateError(RunError):
+    """A ``run.json`` this client cannot resume, naming the field or version."""
 
 
 class PinError(RunError):
@@ -278,6 +314,133 @@ class Run:
         self._snapshots: list[dict[str, Any]] = []
         self._snapshot_n = 0
         self._errors: list[str] = []
+
+    @classmethod
+    def attach(
+        cls,
+        out: str | os.PathLike[str],
+        *,
+        serial: str | None = None,
+        adb: str | Sequence[str] | None = None,
+        timeout: float = 20.0,
+        poll: float = 0.5,
+    ) -> "Run":
+        """Resume the run whose ``run.json`` is in ``out``.
+
+        The returned object has the same ``mark``, gesture, ``snapshot`` and
+        ``stop`` methods as the one that wrote the document, and no private
+        field has to be assigned by the caller. ``serial`` overrides the serial
+        recorded in the document; an empty or ``None`` value keeps it.
+
+        ``attach`` reads state, it does not install, start or grant. A document
+        this client cannot resume raises :class:`RunStateError` naming the
+        missing field, the malformed value or a newer contract version.
+        """
+        directory = Path(out)
+        path = directory / "run.json"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise RunStateError(
+                "no run.json in %s; `capture start` or Run.start() writes it"
+                % directory) from None
+        except OSError as failed:
+            raise RunStateError(
+                "the run.json in %s is unreadable: %s" % (directory, failed)
+            ) from None
+        try:
+            document = json.loads(text)
+        except ValueError as failed:
+            raise RunStateError(
+                "the run.json in %s is not JSON: %s" % (directory, failed)
+            ) from None
+        if not isinstance(document, dict):
+            raise RunStateError(
+                "the run.json in %s is not an object" % directory)
+
+        contract = document.get("contract")
+        if contract is not None:
+            if not isinstance(contract, int) or isinstance(contract, bool):
+                raise RunStateError(
+                    "the run.json in %s has contract %r, not an integer"
+                    % (directory, contract))
+            if contract > RUN_CONTRACT:
+                raise RunStateError(
+                    "the run.json in %s has contract %d, newer than this "
+                    "client's %d; upgrade screenstream-client"
+                    % (directory, contract, RUN_CONTRACT))
+
+        missing = [key for key in RUN_REQUIRED if key not in document]
+        if missing:
+            raise RunStateError(
+                "the run.json in %s is missing %s; it was not written by a "
+                "client this one can resume"
+                % (directory, ", ".join(missing)))
+        for key in ("version", "apk", "apk_sha256"):
+            if not isinstance(document[key], str) or not document[key]:
+                raise RunStateError(
+                    "the run.json in %s has an empty %s" % (directory, key))
+        if document["source"] != "screenstream":
+            raise RunStateError(
+                "the run.json in %s names source %r, not screenstream"
+                % (directory, document["source"]))
+        state = document["state"]
+        if state not in _RUN_OPEN + _RUN_CLOSED:
+            raise RunStateError(
+                "the run.json in %s has state %r, not one of %s"
+                % (directory, state, ", ".join(_RUN_OPEN + _RUN_CLOSED)))
+        for key in ("marks", "gestures", "snapshots"):
+            if not isinstance(document[key], list):
+                raise RunStateError(
+                    "the run.json in %s has %s %r, not a list"
+                    % (directory, key, document[key]))
+        for key in ("artifacts", "restore"):
+            if not isinstance(document[key], dict):
+                raise RunStateError(
+                    "the run.json in %s has %s %r, not an object"
+                    % (directory, key, document[key]))
+
+        run = cls(
+            out=directory,
+            serial=serial or document["serial"],
+            apk=document["apk"],
+            version=document["version"],
+            sha256=document["apk_sha256"],
+            record=bool(document["record"]),
+            ui_record=bool(document["ui_record"]),
+            adb=adb,
+            timeout=timeout,
+            poll=poll,
+        )
+        run._adopt_document(document, open=state in _RUN_OPEN)
+        return run
+
+    def _adopt_document(self, document: dict[str, Any], *, open: bool) -> None:
+        """Restore this object's bookkeeping from one validated document."""
+        self._run = document
+        self._started = open
+        self._stopped = not open
+        self._stopping = False
+        self._touched_device = open
+        self._installed_by_us = False
+        self._was_installed = True
+        self._digest = str(document.get("apk_sha256") or "")
+        self._recording_started = (
+            bool(document.get("record"))
+            and document.get("recording_from_ns") is not None)
+        self._ui_record_started = bool(document.get("ui_record")) and open
+        self._recording_from_ns = _int_or_none(
+            document.get("recording_from_ns"))
+        self._recorded_ms = _int_or_none(document.get("duration_ms"))
+        self._remote_recording = None
+        self._remote_ui = None
+        self._timeline = None
+        self._marks = [dict(item) for item in document.get("marks") or []]
+        self._gestures = [dict(item) for item in document.get("gestures") or []]
+        self._snapshots = [
+            dict(item) for item in document.get("snapshots") or []]
+        self._snapshot_n = len(self._snapshots)
+        self._errors = list(document.get("errors") or [])
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -723,6 +886,7 @@ class Run:
     def _base_run(self) -> dict[str, Any]:
         return {
             "source": "screenstream",
+            "contract": RUN_CONTRACT,
             "version": self.version,
             "replaced_version": None,
             "apk": str(self.apk.resolve()),

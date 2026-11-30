@@ -32,14 +32,15 @@ from screenstream_client.run import (  # noqa: E402
     PinError,
     Run,
     RunError,
+    RunStateError,
 )
 
 FAKE = HERE / "fakeadb.py"
 BASE_NS = 1_000_000_000_000
 
 RUN_KEYS = {
-    "source", "version", "replaced_version", "apk", "apk_sha256", "package",
-    "serial", "started", "stopped", "state", "record", "ui_record",
+    "source", "contract", "version", "replaced_version", "apk", "apk_sha256",
+    "package", "serial", "started", "stopped", "state", "record", "ui_record",
     "recording_from_ns", "recording_from_ns_initial", "duration_ms", "marks",
     "gestures", "snapshots", "artifacts", "restore", "errors",
 }
@@ -452,6 +453,94 @@ class RunTests(unittest.TestCase):
             pass
         self.assertFalse((self.out / "run.json").exists())
         self.assertEqual([], self.calls())
+
+    def attach(self, **overrides):
+        options = dict(
+            adb=[sys.executable, str(FAKE)],
+            timeout=2.0,
+            poll=0.01,
+        )
+        options.update(overrides)
+        return Run.attach(self.out, **options)
+
+    def test_attach_resumes_an_open_run_without_touching_private_fields(self):
+        first = self.make_run()
+        first.start()
+        first.mark("before")
+
+        resumed = self.attach()
+        self.assertEqual("running", resumed.run["state"])
+        self.assertEqual("emulator-5554", resumed.serial)
+        self.assertEqual([BASE_NS + 1_000_000_000],
+                         [mark["device_ns"] for mark in resumed.marks])
+
+        mark = resumed.mark("after")
+        resumed.stop()
+
+        self.assertEqual(BASE_NS + 2_000_000_000, mark.device_ns)
+        document = self.document()
+        self.assertEqual("stopped", document["state"])
+        self.assertEqual(["before", "after"],
+                         [item["name"] for item in document["marks"]])
+        self.assertTrue(document["restore"]["appop"]["restored"])
+
+    def test_attach_keeps_unknown_fields_and_a_legacy_document(self):
+        first = self.make_run()
+        first.start()
+        document = self.document()
+        del document["contract"]                       # an older client's file
+        document["future"] = {"note": "kept"}
+        (self.out / "run.json").write_text(
+            json.dumps(document), encoding="utf-8")
+
+        resumed = self.attach()
+        self.assertEqual({"note": "kept"}, resumed.run["future"])
+        self.assertEqual("running", resumed.run["state"])
+        resumed.mark("after")
+        resumed.stop()
+        self.assertEqual({"note": "kept"}, self.document()["future"])
+
+    def test_attach_refuses_a_missing_contract_field_by_name(self):
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        document = self.document()
+        del document["apk_sha256"]
+        (self.out / "run.json").write_text(
+            json.dumps(document), encoding="utf-8")
+
+        with self.assertRaises(RunStateError) as raised:
+            self.attach()
+        self.assertIn("apk_sha256", str(raised.exception))
+
+    def test_attach_names_a_newer_contract_version(self):
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        document = self.document()
+        document["contract"] = 99
+        (self.out / "run.json").write_text(
+            json.dumps(document), encoding="utf-8")
+
+        with self.assertRaises(RunStateError) as raised:
+            self.attach()
+        self.assertIn("99", str(raised.exception))
+
+    def test_a_second_stop_through_attach_is_a_no_op(self):
+        with self.make_run() as run:
+            run.start()
+            run.mark("once")
+            run.stop()
+        calls = len(self.calls())
+
+        resumed = self.attach()
+        self.assertEqual("stopped", resumed.run["state"])
+        self.assertEqual([BASE_NS + 1_000_000_000],
+                         [mark["device_ns"] for mark in resumed.marks])
+        resumed.stop()
+        self.assertEqual(calls, len(self.calls()))
+        with self.assertRaises(RunError):
+            resumed.mark("too late")
 
 
 if __name__ == "__main__":
