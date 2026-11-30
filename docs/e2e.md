@@ -170,7 +170,10 @@ A run made through the helper satisfies the epic's contract
 3. **Actions** — `ui_tap`, `ui_swipe` and `ui_sequence` with selectors
    (`tap-id`, `tap-text`, `wait`, `wait-gone`, `wait-change`, `wait-quiet`).
    New code does not derive coordinates from a dump and tap them, and does not
-   sleep where an event wait exists.
+   sleep where an event wait exists. A sequence is sent as one `adb shell`
+   argument: `Run` quotes the command with `shlex.join` and hands adb a single
+   string, so a two-word selector stays one selector instead of becoming two
+   device-shell commands. See [#106](https://github.com/MBanucu/screenstream/issues/106).
 4. **Anchor** — every milestone stores the control reply's `device_ns`; the
    picture is `recording_from_ns + pts`. One clock, no host/device fit.
 5. **Artifacts** — one run directory with the MP4, the UI files, `run.json` and

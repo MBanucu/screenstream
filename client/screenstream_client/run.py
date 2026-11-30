@@ -143,6 +143,8 @@ class Action:
     state: str = ""
     device_ns: int | None = None
     revision: int | None = None
+    steps: int | None = None
+    step: int | None = None
     why: str = ""
     at: str = ""
     fields: Mapping[str, str] = field(default_factory=dict)
@@ -674,7 +676,15 @@ class Run:
             raise DeviceError("%s timed out" % shlex.join(argv))
 
     def _shell(self, *args: str) -> subprocess.CompletedProcess:
-        return self._exec("shell", *args)
+        # `adb shell a b c` does not preserve a, b and c as argv on the device:
+        # adb joins everything after `shell` into one string and the device's
+        # `sh -c` tokenises it again. A ui_sequence script is the case this
+        # breaks: its spaces and `;` would become separate shell commands, so
+        # only the first instruction reached the provider. Quote every token
+        # here and hand adb one string, so both the host argv and the device
+        # shell see the same boundaries. `_exec` keeps the real argv for pull,
+        # install, exec-out and the other non-shell commands.
+        return self._exec("shell", shlex.join(args))
 
     def _call(self, method: str, *extras: str) -> Reply:
         done = self._shell(
@@ -1104,6 +1114,8 @@ class Run:
             state=fields.get("state", ""),
             device_ns=_int_or_none(fields.get("device_ns")),
             revision=_int_or_none(fields.get("revision")),
+            steps=_int_or_none(fields.get("steps")),
+            step=_int_or_none(fields.get("step")),
             why=fields.get("why", ""),
             at=_now(),
             fields=dict(fields),
@@ -1115,6 +1127,8 @@ class Run:
             "state": action.state,
             "device_ns": action.device_ns,
             "revision": action.revision,
+            "steps": action.steps,
+            "step": action.step,
             "why": action.why,
             "at": action.at,
         })
@@ -1165,7 +1179,14 @@ def _token(value: str) -> str:
     if not text or '"' in text:
         raise ValueError("a selector value cannot be empty or contain '\"'")
     if any(character.isspace() for character in text):
+        # The capture grammar has its own double-quote layer. This one is
+        # inside the shell token; `Run._shell` then quotes the whole token for
+        # adb, so the two layers survive independently.
         return '"' + text + '"'
+    # A single quote is deliberately allowed: shlex.join round-trips it for
+    # the adb/device-shell layer, and the capture grammar gives it no special
+    # meaning. A double quote is refused because that grammar has no escape
+    # for it, and `;` because it separates instructions.
     return text
 
 
