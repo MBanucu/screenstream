@@ -20,6 +20,7 @@ import os
 import shlex
 import shutil
 import sys
+import time
 from pathlib import Path
 
 PACKAGE = "io.github.mbanucu.screenstream.app"
@@ -33,6 +34,20 @@ DEFAULTS = {
     "appop_uid": "default",
     "accessibility_services": None,
     "accessibility_enabled": None,
+    "verifier": None,
+    "install_block": False,
+    "install_attempts": 0,
+    "install_fail": False,
+    "dialog_dismissed": False,
+    "last_tap": None,
+    "window": (
+        "mCurrentFocus=Window{abc u0 "
+        "com.example.launcher/com.example.launcher.MainActivity}\n"
+        "mFocusedApp=ActivityRecord{def u0 "
+        "com.example.launcher/.MainActivity}\n"
+    ),
+    "ui_dump": None,
+    "ui_dump_file": None,
     "streaming": False,
     "recording": False,
     "finalised": False,
@@ -369,6 +384,61 @@ def shell(state: dict, args: list[str]) -> int:
         state["appop_uid" if uid else "appop_package"] = mode
         save(state)
         return 0
+    if args[:2] == ["dumpsys", "window"]:
+        print(state["window"], end="")
+        return 0
+    if args[:2] == ["uiautomator", "dump"]:
+        if len(args) < 3:
+            print("ERROR: no dump path", file=sys.stderr)
+            return 1
+        if state["ui_dump_file"]:
+            path = Path(state["ui_dump_file"])
+            if not path.is_file():
+                print("ERROR: no fixture at %s" % path, file=sys.stderr)
+                return 1
+            xml = path.read_text(encoding="utf-8")
+        elif state["ui_dump"]:
+            xml = state["ui_dump"]
+        else:
+            xml = "<hierarchy rotation=\"0\"></hierarchy>\n"
+        target = remote(args[2])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(xml, encoding="utf-8")
+        print("UI hierchary dumped to: %s" % args[2])
+        return 0
+    if args[:2] == ["input", "tap"]:
+        if len(args) < 4:
+            return 1
+        x, y = int(args[2]), int(args[3])
+        state["last_tap"] = [x, y]
+        if state["install_block"]:
+            state["install_block"] = False
+            state["dialog_dismissed"] = True
+        save(state)
+        return 0
+    if args[:1] == ["rm"]:
+        target = remote(args[-1])
+        if target.is_file():
+            target.unlink()
+        return 0
+    if args[:3] == ["settings", "get", "global"]:
+        if args[3] != "verifier_verify_adb_installs":
+            return 1
+        value = state["verifier"]
+        print("null" if value is None else value)
+        return 0
+    if args[:3] == ["settings", "put", "global"]:
+        if args[3] != "verifier_verify_adb_installs":
+            return 1
+        state["verifier"] = args[4]
+        save(state)
+        return 0
+    if args[:3] == ["settings", "delete", "global"]:
+        if args[3] != "verifier_verify_adb_installs":
+            return 1
+        state["verifier"] = None
+        save(state)
+        return 0
     if args[:3] == ["settings", "get", "secure"]:
         key = args[3]
         if key == "enabled_accessibility_services":
@@ -418,6 +488,15 @@ def main(argv: list[str]) -> int:
         # rather than trusting the caller's split.
         return run_shell(state, " ".join(args[1:]))
     if args[0] == "install":
+        state["install_attempts"] += 1
+        save(state)
+        if state["install_block"]:
+            # The dialog is up and adb waits for an answer the host cannot
+            # give; Run's exec timeout kills this process.
+            time.sleep(60)
+        if state["install_fail"]:
+            print("Failure [INSTALL_FAILED_INVALID_APK]")
+            return 1
         state["installed"] = True
         if state["install_version"]:
             # The file this fake installs reports the version the test names.
