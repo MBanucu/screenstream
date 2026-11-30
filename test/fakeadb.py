@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -235,16 +236,23 @@ def content_call(state: dict, args: list[str]) -> None:
         return
     if method == "ui_sequence":
         script = given.get("script", "")
+        steps = len([part for part in script.split(";") if part.strip()])
         if "REFUSE" in script:
             reply(400, fields(result=2, state="refused",
                               why="no instruction called REFUSE",
-                              steps=1, device_ns=0, revision=0))
+                              steps=steps, step=1,
+                              device_ns=0, revision=0))
             return
         if "FAIL" in script:
-            reply(0, fields(result=1, state="failed", step=1, steps=1,
+            reply(0, fields(result=1, state="failed", step=1, steps=steps,
                             instruction=script, why="node not found",
                             device_ns=state["clock"],
                             revision=state["revision"]))
+            return
+        if steps == 0:
+            reply(400, fields(result=2, state="refused",
+                              why="the script is empty", steps=0, step=0,
+                              device_ns=0, revision=0))
             return
         state["clock"] += 5_000_000
         action = {"start_ns": state["clock"],
@@ -255,7 +263,8 @@ def content_call(state: dict, args: list[str]) -> None:
             with (directory / "actions.jsonl").open("a", encoding="utf-8") as out:
                 out.write(json.dumps(action) + "\n")
         save(state)
-        reply(0, fields(result=0, state="ok", device_ns=state["clock"],
+        reply(0, fields(result=0, state="ok", step=steps, steps=steps,
+                         instruction=script, device_ns=state["clock"],
                          revision=state["revision"]))
         return
     if method in ("ui_tap", "ui_swipe"):
@@ -282,6 +291,46 @@ def content_call(state: dict, args: list[str]) -> None:
                          path=device_path))
         return
     reply(400, "error=unknown method %s" % method)
+
+
+def _lexer(command: str):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return lexer
+
+
+def split_commands(command: str) -> list[list[str]]:
+    """Tokenise one ``adb shell`` command string the way the device does.
+
+    ``adb`` joins its argv after ``shell`` with spaces and hands the result to
+    the device's ``sh -c``. The shell tokenises that string, so a space inside
+    an unquoted word is a boundary, and an unquoted ``;`` separates commands.
+    ``punctuation_chars`` makes shlex emit ``;`` as its own token; quoted
+    semicolons stay inside their word. This is the model that would have caught
+    the bug: the old code passed each argv element straight through, so the
+    fake never noticed the phone re-splitting it.
+    """
+    tokens = list(_lexer(command))
+    commands: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token == ";":
+            if current:
+                commands.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    return commands
+
+
+def run_shell(state: dict, command: str) -> int:
+    """Run every ``;``-separated command and return the last status."""
+    status = 0
+    for tokens in split_commands(command):
+        status = shell(state, tokens)
+    return status
 
 
 def shell(state: dict, args: list[str]) -> int:
@@ -362,7 +411,9 @@ def main(argv: list[str]) -> int:
     if not args:
         return 2
     if args[0] == "shell":
-        return shell(state, args[1:])
+        # adb itself joins the post-`shell` argv with spaces; model that here
+        # rather than trusting the caller's split.
+        return run_shell(state, " ".join(args[1:]))
     if args[0] == "install":
         state["installed"] = True
         save(state)
