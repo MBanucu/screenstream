@@ -64,6 +64,9 @@ portal=${PORTAL:-https://central.sonatype.com}
 # so this is also how a re-run knows there is nothing left to do.
 central_repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
 out=$here/out
+# The Gradle log is redirected into $out before Gradle runs, so the
+# directory has to exist on a fresh checkout (out/ is gitignored).
+mkdir -p "$out"
 bundle=$out/$artifact_id-$version-bundle.zip
 tree=$out/bundle
 action=${1:-bundle}

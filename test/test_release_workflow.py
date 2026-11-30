@@ -49,6 +49,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('GRADLE_PUBLISH: "1"', body,
                       "the Maven bundle must be the six-file Gradle layout with .module")
 
+    def test_publish_creates_out_before_it_logs_into_it(self):
+        # The Gradle branch redirects its log into $out before Gradle runs and
+        # out/ is gitignored; v0.5.0 died on a fresh checkout because of it.
+        text = (ROOT / "publish.sh").read_text(encoding="utf-8")
+        created = text.index('mkdir -p "$out"')
+        redirected = text.index('gradle_log=$out/')
+        self.assertLess(created, redirected,
+                        "publish.sh must create $out before the Gradle log redirect")
+
     def test_both_uploads_precede_one_combined_wait(self):
         body = step_body(PUBLISH_STEP)
         dependency = body.index(
