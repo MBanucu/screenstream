@@ -43,8 +43,20 @@ and `ui_record=False` (`ui=False` is the same switch) skips accessibility and
 makes `mark()` refuse: `ui_marker` is the control call that reads the device
 clock, and it only answers while a UI recording is open.
 
-The defaults pin the 0.4.0 APK. A caller may pass another path/version/SHA, but
-the three travel together; see [the pin](#the-pin).
+The defaults pin the 0.4.0 APK while the package an adopter installs is 0.5.1.
+Those are two different pins, and it is worth keeping them apart:
+
+- the **package/library version** is the release you depend on
+  (`pip install screenstream-client==0.5.1`, or the Maven coordinate);
+- the **APK pin** is the exact file a run installs and names in `run.json`,
+  checked by SHA-256 and by the installed `versionName`.
+
+The default APK is still 0.4.0 because that is the app this helper was written
+and tested against. 0.4.0 to 0.5.x changed the build and release plumbing, not
+the app sources, so both speak the same protocol; but the helper's version
+check is exact. To record with the 0.5.1 APK, pass `apk`, `version="0.5.1"` and
+its `sha256` together — the three values always travel together. See
+[the pin](#the-pin).
 
 ## The artifact layout
 

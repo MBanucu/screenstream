@@ -32,6 +32,11 @@ The version in these lines is bumped by `tools/release.sh`, which writes the
 same number into the catalog, the client and [docs/library.md](docs/library.md);
 `test/test_release_versions.py` fails if they drift.
 
+The version above and the APK a run installs are pinned separately: the package
+and library carry the release number, while `Run` installs the 0.4.0 APK by
+default and records its SHA in `run.json`. See
+[the pin](docs/e2e.md#the-pin).
+
 ## Where to go
 
 | page | audience | what it covers |
