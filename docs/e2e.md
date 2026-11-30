@@ -77,9 +77,9 @@ One run is one directory. A consumer reads the same names from every suite:
 `run.json` has these top-level keys:
 
 ```
-source version replaced_version apk apk_sha256 package serial started stopped
-state record ui_record recording_from_ns recording_from_ns_initial duration_ms
-marks gestures snapshots artifacts restore errors
+source contract version replaced_version apk apk_sha256 package serial started
+stopped state record ui_record recording_from_ns recording_from_ns_initial
+duration_ms marks gestures snapshots artifacts restore errors
 ```
 
 `source` is `screenstream`; `version` and `apk_sha256` are the pinned program;
@@ -90,6 +90,40 @@ objects with `name`, the reply's unchanged `device_ns`, `offset_ns`,
 `artifacts` names the files relative to the run directory, and `restore` holds
 the previous app-op and accessibility values, whether they changed, the values
 read after the restore, and any error.
+
+## Resuming in another process
+
+`start` writes `run.json`; the object does not have to live in the process that
+started it. `Run.attach(out)` reads that document and returns a normal `Run`:
+
+```console
+capture start --dir run --ui     # process 1: install, launch, record, write run.json
+capture event check:1 --dir run  # process 2: Run.attach(run).mark("check:1")
+capture stop --dir run           # process 3: finalise, pull, restore
+```
+
+```python
+run = Run.attach("run")          # serial and pin come from run.json
+run.mark("check:1")
+run.stop()
+```
+
+`attach` does not install, launch or grant; it reads state and lets the caller
+mark, act and stop. Unknown keys in the document are kept.
+
+The fields it needs are the contract: `source`, `contract` (optional),
+`version`, `apk`, `apk_sha256`, `serial`, `state`, `record`, `ui_record`,
+`recording_from_ns`, `marks`, `gestures`, `snapshots`, `artifacts`, `restore`
+and `errors`. A missing or malformed one, a `source` other than
+`screenstream`, or a `contract` newer than this client's raises
+`RunStateError` naming the field or the version. A document without
+`contract` is a legacy file and resumes when those fields are present.
+
+`state` is how the document says a run is open: `starting` and `running` are
+open; `stopped` and `failed` are closed. Attaching a closed run is allowed and
+`stop` is a no-op, so a second `capture stop` can neither finalise the MP4
+twice nor restore the settings twice. `mark` and `snapshot` on a closed run
+raise `RunError`.
 
 ## The clock
 
@@ -229,6 +263,8 @@ python3 -m unittest discover -s test -v          # the whole host suite
 `test/fakeadb.py` is the fake device: it answers the control surface, `pm`,
 `dumpsys`, `appops`, `settings`, `am` and `pull`, and records every argv. No
 test needs a phone; the ffmpeg extraction test skips when ffmpeg is absent.
+`test_run.py` also starts a run, resumes its document in a second `Run`, marks
+and stops it, and checks the legacy (no `contract`) and newer-contract paths.
 
 The helper is a new module in the existing `screenstream-client` distribution.
 The package's version is the release version and is bumped by
