@@ -28,6 +28,7 @@ BASE_NS = 1_000_000_000_000
 DEFAULTS = {
     "installed": False,
     "version": "0.4.0",
+    "install_version": None,
     "appop_package": "default",
     "appop_uid": "default",
     "accessibility_services": None,
@@ -54,10 +55,12 @@ def state_dir() -> Path:
 def load() -> dict:
     path = state_dir() / "state.json"
     state = dict(DEFAULTS)
+    initial = os.environ.get("FAKE_ADB_INIT")
     if path.is_file():
         state.update(json.loads(path.read_text(encoding="utf-8")))
-    initial = os.environ.get("FAKE_ADB_INIT")
-    if initial:
+    elif initial:
+        # The test's starting state, applied once: later commands mutate and
+        # save the file, and a re-merge would undo them.
         state.update(json.loads(initial))
     return state
 
@@ -416,6 +419,9 @@ def main(argv: list[str]) -> int:
         return run_shell(state, " ".join(args[1:]))
     if args[0] == "install":
         state["installed"] = True
+        if state["install_version"]:
+            # The file this fake installs reports the version the test names.
+            state["version"] = state["install_version"]
         save(state)
         print("Success")
         return 0
