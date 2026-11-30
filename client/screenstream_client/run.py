@@ -724,6 +724,7 @@ class Run:
         return {
             "source": "screenstream",
             "version": self.version,
+            "replaced_version": None,
             "apk": str(self.apk.resolve()),
             "apk_sha256": self.sha256,
             "package": PACKAGE,
@@ -774,12 +775,32 @@ class Run:
         done = self._shell("pm", "path", PACKAGE)
         return "package:" in (done.stdout or "")
 
+    def _installed_version(self) -> str:
+        dump = self._shell("dumpsys", "package", PACKAGE)
+        return _version_name(_result_text(dump))
+
     def _install(self) -> None:
         self._was_installed = self._package_installed()
+        installed_before = self._installed_version() if self._was_installed else ""
+        if installed_before and installed_before != self.version:
+            # adb install -r refuses an older versionCode with
+            # INSTALL_FAILED_VERSION_DOWNGRADE. The run names this file, so a
+            # different installed build is removed rather than allowed to
+            # shadow it or fail the run.
+            done = self._exec("uninstall", PACKAGE)
+            if done.returncode != 0:
+                raise DeviceError(
+                    "could not remove screenstream %s before installing the "
+                    "%s pin: %s"
+                    % (installed_before, self.version, _result_text(done)))
+            self._run["replaced_version"] = installed_before
+            self._write_run()
         done = self._exec("install", "-r", str(self.apk))
         if done.returncode != 0:
             raise DeviceError(
-                "the pinned APK did not install: %s" % _result_text(done))
+                "the pinned APK did not install%s: %s"
+                % (" over %s" % installed_before if installed_before else "",
+                   _result_text(done)))
         self._installed_by_us = not self._was_installed
         dump = self._shell("dumpsys", "package", PACKAGE)
         installed = _version_name(_result_text(dump))

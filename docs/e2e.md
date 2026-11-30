@@ -77,13 +77,13 @@ One run is one directory. A consumer reads the same names from every suite:
 `run.json` has these top-level keys:
 
 ```
-source version apk apk_sha256 package serial started stopped state
-record ui_record recording_from_ns recording_from_ns_initial duration_ms
+source version replaced_version apk apk_sha256 package serial started stopped
+state record ui_record recording_from_ns recording_from_ns_initial duration_ms
 marks gestures snapshots artifacts restore errors
 ```
 
 `source` is `screenstream`; `version` and `apk_sha256` are the pinned program;
-`started`/`stopped` are host metadata, never used to place a mark. `marks` are
+`replaced_version` is the different build the install removed, or `null`; `started`/`stopped` are host metadata, never used to place a mark. `marks` are
 objects with `name`, the reply's unchanged `device_ns`, `offset_ns`,
 `offset_ms`, `revision`, `n`, `at`, `note` and the extracted `frame`.
 `gestures` are the control replies for `ui_sequence`, `ui_tap` and `ui_swipe`.
@@ -132,11 +132,19 @@ is not the pin, or a package that reports another version, fails the run and
 writes the failure to `run.json`. It never silently records a build the run did
 not name.
 
-An existing install is replaced (`-r`) so the process on the phone is the file
-whose SHA was checked, not a package that happened to have the same version.
-The app is not uninstalled afterwards unless `uninstall=True` was asked for and
-the helper is the one that installed it; a suite that shares a phone keeps the
-app for the next run.
+If a different build is already installed, it is removed before the pin is
+installed: `adb install -r` refuses an older `versionCode` with
+`INSTALL_FAILED_VERSION_DOWNGRADE`, and the run names this file, not the one
+that happened to be on the phone. `run.json`'s `replaced_version` carries the
+removed build's `versionName` (it is `null` when nothing was replaced). The
+replaced build is not restored afterwards, because the helper does not have its
+APK; a suite that needs it again installs it itself.
+
+An existing install of the same version is replaced (`-r`) so the process on
+the phone is the file whose SHA was checked, not a package that happened to
+have the same version. The app is not uninstalled afterwards unless
+`uninstall=True` was asked for and the helper is the one that installed it; a
+suite that shares a phone keeps the app for the next run.
 
 ## Consent and restore
 

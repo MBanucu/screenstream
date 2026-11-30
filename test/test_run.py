@@ -38,10 +38,10 @@ FAKE = HERE / "fakeadb.py"
 BASE_NS = 1_000_000_000_000
 
 RUN_KEYS = {
-    "source", "version", "apk", "apk_sha256", "package", "serial", "started",
-    "stopped", "state", "record", "ui_record", "recording_from_ns",
-    "recording_from_ns_initial", "duration_ms", "marks", "gestures",
-    "snapshots", "artifacts", "restore", "errors",
+    "source", "version", "replaced_version", "apk", "apk_sha256", "package",
+    "serial", "started", "stopped", "state", "record", "ui_record",
+    "recording_from_ns", "recording_from_ns_initial", "duration_ms", "marks",
+    "gestures", "snapshots", "artifacts", "restore", "errors",
 }
 
 
@@ -342,6 +342,26 @@ class RunTests(unittest.TestCase):
         self.assertIn("install -r", calls)
         self.assertNotIn("uninstall", calls)
         self.assertFalse(self.document()["restore"]["uninstalled"])
+
+    def test_a_newer_installed_build_is_replaced_by_the_pin(self):
+        # adb install -r refuses an older versionCode, and a run that names the
+        # 0.4.0 APK must record with it even when 0.5.1 is already installed.
+        self.init(installed=True, version="0.5.1", install_version="0.4.0")
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        calls = self.calls()
+        joined = "\n".join(calls)
+        self.assertIn("uninstall io.github.mbanucu.screenstream.app", joined)
+        self.assertLess(
+            next(i for i, line in enumerate(calls) if "uninstall" in line),
+            next(i for i, line in enumerate(calls) if line.endswith(
+                "install -r %s" % self.apk)),
+            "the different build has to be removed before the pin is installed")
+        document = self.document()
+        self.assertEqual("0.5.1", document["replaced_version"])
+        self.assertEqual("0.4.0", document["version"])
+        self.assertEqual("stopped", document["state"])
 
     def test_uninstall_removes_only_an_install_the_helper_made(self):
         with self.make_run(uninstall=True) as run:
