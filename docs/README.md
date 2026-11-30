@@ -18,6 +18,7 @@ phone or an emulator, while the hosted workflows run them.
 | The library | `src/` | [library.md](library.md) | `python3 -m unittest discover -s test -p 'test_fmp4.py'` |
 | Control surface | `android-control-surface/` | [control-surface.md](control-surface.md) | `python3 -m unittest discover -s test -p 'test_control.py'` |
 | UI stream | `src/` + `app/` | [ui-stream.md](ui-stream.md) | `python3 -m unittest discover -s test -p 'test_ui*.py'` |
+| End-to-end run | `client/` + `test/` | [e2e.md](e2e.md) | `python3 -m unittest discover -s test -p 'test_run.py'` |
 | Limits | all | [limits.md](limits.md) | `python3 -m unittest discover -s test -p 'test_ui_docs.py'` |
 | Release | `ci/` | [release.md](release.md) | `python3 -m unittest discover -s test -p 'test_release_workflow.py'`<br>`python3 -m unittest discover -s test -p 'test_apk_gate.py'`<br>`python3 -m unittest discover -s test -p 'test_release_versions.py'` |
 | Termux build | `tools/` | [termux-build.md](termux-build.md) | `gradle --offline :android-control-surface:test` (on the phone) |
@@ -39,6 +40,10 @@ phone or an emulator, while the hosted workflows run them.
   frozen contract; `python3 -m unittest discover -s test -p 'test_control.py'`
   parses the same replies without a phone, and
   `gradle :android-control-surface:test` runs its JVM tests.
+- **End-to-end run** — `client/screenstream_client/run.py` is the host-side run
+  helper: start, record, mark, act, stop and restore, with one artifact layout.
+  Its deviceless tests are `python3 -m unittest discover -s test -p
+  'test_run.py'`; the page is [e2e.md](e2e.md).
 - **Tests** — `test/` is the host suite itself, run whole with
   `python3 -m unittest discover -s test -v` (the device check in
   `test/test_device_wire.py` is skipped unless `SCREENSTREAM_DEVICE=1`, and
@@ -66,4 +71,4 @@ maintainer who cannot run the script.
 [README](../README.md) · [client](client.md) · [app](app.md) ·
 [library](library.md) · [control surface](control-surface.md) ·
 [release](release.md) · [Termux build](termux-build.md) ·
-[UI stream](ui-stream.md) · [limits](limits.md)
+[UI stream](ui-stream.md) · [end-to-end run](e2e.md) · [limits](limits.md)

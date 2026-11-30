@@ -130,10 +130,11 @@ of two objects. The wire, the consent rule and the redaction rule are the
 contract in [ui-stream.md](ui-stream.md); this section is the consumer.
 
 The stream is read-only. A tap or a whole script is a control call
-(`ui_tap`, `ui_swipe`, `ui_sequence`), not a message on 7102, so the Python
-client does not grow gesture methods: it would have to shell out to `adb` and
-speak the `content call` reply grammar, which is the harness's job and not a
-stream consumer's. The grammar and the reply fields are in
+(`ui_tap`, `ui_swipe`, `ui_sequence`), not a message on 7102, so `UiStream`
+does not grow gesture methods: it would have to shell out to `adb` and speak
+the `content call` reply grammar. The host-side helper that does shell out is
+`screenstream_client.run`; [the end-to-end page](e2e.md) is its contract. The
+grammar and the reply fields are in
 [ui-stream.md](ui-stream.md#gestures) and
 [control-surface.md](control-surface.md).
 

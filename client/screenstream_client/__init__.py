@@ -27,6 +27,7 @@ protocol 1 (magic ``RAW1``) is still accepted for apps installed before the
 version existed.
 """
 
+from . import run
 from .fmp4 import BASE_UUID, Box, base_ns, boxes, read_fmp4
 from .timeline import FramePoint, FrameTimeline, nearest_frame, read_timeline
 from .ui import (
@@ -112,6 +113,7 @@ __all__ = [
     "nearest_frame",
     "read_fmp4",
     "read_timeline",
+    "run",
     "save_png",
     "wait_for_change",
 ]

@@ -44,6 +44,7 @@ same number into the catalog, the client and [docs/library.md](docs/library.md);
 | [docs/release.md](docs/release.md) | maintainer | the two builds, the APK release, a release checklist |
 | [docs/termux-build.md](docs/termux-build.md) | on-device builder | Gradle on Termux, measured build times |
 | [docs/ui-stream.md](docs/ui-stream.md) | test author | the accessibility tree and events on 7102: consent, redaction, the wire; off by default |
+| [docs/e2e.md](docs/e2e.md) | test author | one run directory: start, record, mark, act, stop, restore and the frame map |
 | [docs/limits.md](docs/limits.md) | everyone | the limits, and the follow-ups around the control surface |
 
 ## Consent
