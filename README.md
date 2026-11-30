@@ -1,5 +1,19 @@
 # screenstream
 
+![A phone screen received as raw frames: Termux running top, with the extra-keys row and a list of processes; no status bar or notification](docs/images/stream-hero.png)
+
+Those are pixels a consumer received over the socket, written to PNG without an
+encoder on the phone:
+
+```console
+$ screenstream-stream --port 41963 --seconds 8 --frames-dir out/stream
+stream: attached to 127.0.0.1:41963
+frame      8  720x1600  stride 2880     4.6 MB  ts 260874333344086 ns  (+0.0 ms)
+frame      9  720x1600  stride 2880     4.6 MB  ts 260877339461933 ns  (+3006.1 ms)
+frame     10  720x1600  stride 2880     4.6 MB  ts 260880355044471 ns  (+3015.6 ms)
+stream: 3 frame(s) over 6.0 s of screen time, numbers 8..10, gaps 3006.1..3015.6 ms
+```
+
 The phone's screen as **raw frames on a local port** — shipped two ways from the
 same sources: an app you install and drive over adb, and a library an app or a
 test framework embeds.
