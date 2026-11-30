@@ -7,6 +7,7 @@ frames in one read, a header that stops halfway - are deterministic here.
 """
 
 import importlib.util
+import os
 import re
 import shutil
 import struct
@@ -18,6 +19,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -25,6 +27,7 @@ sys.path.insert(0, str(ROOT / "client"))
 sys.path.insert(0, str(HERE))
 
 import screenstream_client as client  # noqa: E402
+import screenstream_client.cli as cli  # noqa: E402
 import streamtest  # noqa: E402
 
 
@@ -273,6 +276,88 @@ class PackagingTests(unittest.TestCase):
             metadata = sdist.extractfile(info_name).read().decode("utf-8")
         self.assertIn("License-Expression: GPL-3.0-or-later", metadata)
         self.assertIn("License-File: LICENSE", metadata)
+
+
+class SavePngTests(unittest.TestCase):
+    """A frame is raw RGBA bytes, so the ffmpeg pipe is binary, never text."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="screenstream-png-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.frame = client.Frame(
+            number=3,
+            timestamp_ns=123_000_000_000,
+            size=16,
+            pixels=bytes(range(16)),
+            width=2,
+            height=2,
+            stride=8,
+            pixel_format=1,
+            protocol_version=(2, 0),
+        )
+
+    def fake_ffmpeg(self):
+        """A stand-in that consumes stdin and writes the output path."""
+        directory = self.root / "bin"
+        directory.mkdir()
+        script = directory / "ffmpeg"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "data = sys.stdin.buffer.read()\n"
+            "open(os.environ['FAKE_FFMPEG_IN'], 'wb').write(data)\n"
+            "open(os.environ['FAKE_FFMPEG_ARGV'], 'w').write("
+            "'\\n'.join(sys.argv))\n"
+            "open(sys.argv[-1], 'wb').write(b'\\x89PNG\\r\\n\\x1a\\n')\n",
+            encoding="utf-8")
+        script.chmod(0o755)
+        seen = self.root / "stdin.bin"
+        argv = self.root / "argv.txt"
+        return directory, seen, argv
+
+    def test_bytes_reach_ffmpeg_without_a_text_encode(self):
+        directory, seen, argv = self.fake_ffmpeg()
+        out = self.root / "frame.png"
+        with mock.patch.dict(os.environ, {
+                "PATH": "%s%s%s" % (directory, os.pathsep, os.environ["PATH"]),
+                "FAKE_FFMPEG_IN": str(seen),
+                "FAKE_FFMPEG_ARGV": str(argv)}):
+            client.save_png(self.frame, out)
+        self.assertEqual(self.frame.body, seen.read_bytes())
+        recorded = argv.read_text(encoding="utf-8")
+        self.assertIn("-video_size\n2x2", recorded)
+        self.assertIn(str(out), recorded)
+        self.assertEqual(b"\x89PNG\r\n\x1a\n", out.read_bytes())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
+    def test_a_real_ffmpeg_decodes_the_frame(self):
+        out = self.root / "real.png"
+        client.save_png(self.frame, out)
+        data = out.read_bytes()
+        self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(len(data), 50)
+
+    def test_the_cli_writes_the_frames_it_receives(self):
+        directory, _, _ = self.fake_ffmpeg()
+        out = self.root / "frames"
+        data = streamtest.frame_bytes(1, 5_000_000_000, width=2, height=2)
+
+        def attached(host, port, timeout=10.0):
+            return client.Connection(streamtest.FakeSocket(data))
+
+        with mock.patch.object(cli, "connect", attached), \
+                mock.patch.dict(os.environ, {
+                    "PATH": "%s%s%s" % (directory, os.pathsep,
+                                        os.environ["PATH"]),
+                    "FAKE_FFMPEG_IN": str(self.root / "stdin.bin"),
+                    "FAKE_FFMPEG_ARGV": str(self.root / "argv.txt")}):
+            code = cli.stream_main(
+                ["--frames-dir", str(out), "--frames", "1", "--quiet"])
+        self.assertEqual(0, code)
+        written = list(out.glob("*.png"))
+        self.assertEqual(1, len(written))
+        self.assertIn("frame-00001-5000000000.png", written[0].name)
 
 
 if __name__ == "__main__":
