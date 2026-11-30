@@ -18,7 +18,7 @@ java = "17"
 
 # The AAR, APK, control-surface AAR and client version. -Pversion=... still
 # overrides it for a publication or a release job.
-projectVersion = "0.5.0"
+projectVersion = "0.5.1"
 
 # Device-free JVM tests: the gate, the reply text, the token and the parser are
 # plain java.*, so the control-surface module tests run without a phone.
