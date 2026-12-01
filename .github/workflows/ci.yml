@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # The framing test builds the client's wheel and sdist to check the
       # licence travels with them, so `build` is installed before the tests.
