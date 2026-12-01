@@ -65,8 +65,23 @@ settings and should be off.
 
 The component is
 `io.github.mbanucu.screenstream.app/io.github.mbanucu.screenstream.ui.UiService`.
-Read the two settings first, keep what they printed, and put the same values
-back at the end:
+
+On Android 13+ a sideloaded app is under **restricted settings**, and the
+framework accepts the `settings put` below but silently drops it: the setting
+still reads `null` and `ui_status` stays `ui=off`. Allow the app-op first, and
+put it back afterwards:
+
+```bash
+adb shell appops set io.github.mbanucu.screenstream.app \
+  ACCESS_RESTRICTED_SETTINGS allow
+adb shell appops set --uid io.github.mbanucu.screenstream.app \
+  ACCESS_RESTRICTED_SETTINGS allow
+```
+
+The Python client does this itself when `ui_record` is on (API 33+) and records
+both previous modes under `restore.restricted`; the recipe below is for a
+manual run. Read the two settings first, keep what they printed, and put the
+same values back at the end:
 
 ```bash
 PKG=io.github.mbanucu.screenstream.app

@@ -137,12 +137,14 @@ class RunTests(unittest.TestCase):
         self.assertTrue((self.out / "index.csv").is_file())
         self.assertTrue((self.out / "actions.jsonl").is_file())
         self.assertTrue(document["restore"]["appop"]["restored"])
+        self.assertTrue(document["restore"]["restricted"]["restored"])
         self.assertTrue(document["restore"]["accessibility"]["restored"])
 
         calls = "\n".join(self.calls())
         for expected in (
                 "install -r",
                 "appops set --uid",
+                "ACCESS_RESTRICTED_SETTINGS allow",
                 "settings put secure enabled_accessibility_services",
                 "am start -n",
                 "--method record",
@@ -152,6 +154,36 @@ class RunTests(unittest.TestCase):
                 "--method recording",
                 "pull"):
             self.assertIn(expected, calls)
+
+    def test_the_restricted_settings_grant_comes_before_enabling_the_service(self):
+        self.init(restricted_package="deny", restricted_uid="deny")
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        calls = self.calls()
+        grant = next(i for i, line in enumerate(calls)
+                     if "ACCESS_RESTRICTED_SETTINGS allow" in line)
+        enable = next(i for i, line in enumerate(calls)
+                      if "settings put secure enabled_accessibility_services" in line)
+        self.assertLess(grant, enable)
+        record = self.document()["restore"]["restricted"]
+        self.assertEqual({"package": "deny", "uid": "deny"},
+                         record["previous"])
+        self.assertTrue(record["restored"])
+        self.assertEqual({"package": "deny", "uid": "deny"},
+                         record["restored_values"])
+        self.assertIn("appops set io.github.mbanucu.screenstream.app "
+                      "ACCESS_RESTRICTED_SETTINGS deny", "\n".join(calls))
+
+    def test_api_32_skips_the_restricted_settings_grant(self):
+        self.init(sdk="32")
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        record = self.document()["restore"]["restricted"]
+        self.assertTrue(record["skipped"])
+        self.assertTrue(record["restored"])
+        self.assertNotIn("ACCESS_RESTRICTED_SETTINGS", "\n".join(self.calls()))
 
     def test_a_mark_is_the_reply_device_ns_and_its_offset_is_arithmetic(self):
         with self.make_run() as run:

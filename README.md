@@ -40,7 +40,7 @@ One line per surface; each page starts from the same place.
 |---|---|
 | Python client | `pip install screenstream-client` |
 | The app | `bash build.sh apk && adb install -r out/screenstream-app.apk` |
-| The library | `implementation("io.github.mbanucu:screenstream:0.6.1")` |
+| The library | `implementation("io.github.mbanucu:screenstream:0.6.2")` |
 
 The version in these lines is bumped by `tools/release.sh`, which writes the
 same number into the catalog, the client and [docs/library.md](docs/library.md);
