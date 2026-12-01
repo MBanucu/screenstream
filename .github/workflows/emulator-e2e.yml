@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # The MP4 is checked with ffprobe, not a screenshot; install it so the
       # finalisation assertion is part of the gate on every hosted run.

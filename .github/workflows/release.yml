@@ -270,7 +270,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # 0.4.0's release resolved AGP 9.5.2's tree on a cold runner and died on
       # a repository 429. Keep the Gradle home between runs; a tag run only
@@ -489,7 +489,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # 0.4.0's release resolved AGP 9.5.2's tree on a cold runner and died on
       # a repository 429. Keep the Gradle home between runs; a tag run only
@@ -830,7 +830,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Android SDK
         run: |
@@ -1074,7 +1074,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # ffprobe is what proves the finalised MP4, not a screenshot.
       - name: ffprobe
@@ -1452,7 +1452,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # apksigner and aapt2 read the downloaded asset itself, not the build
       # directory: a replaced upload or a wrong signer has to fail here.
