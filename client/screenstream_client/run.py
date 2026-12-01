@@ -669,9 +669,13 @@ class Run:
         script = "; ".join(item.strip().rstrip(";") for item in items if item.strip())
         if not script:
             raise ValueError("sequence needs at least one instruction")
+        # `content call --extra` splits the value at each colon on some
+        # Android builds (DokeOS 4.2 did it for a journal timestamp), which
+        # turns the binding into the `content` usage text. The provider also
+        # reads the positional arg, and --arg carries arbitrary colons.
         return self._gesture(
             "ui_sequence", script,
-            ["--extra", "script:s:" + script])
+            ["--arg", script])
 
     def tap(self, x: int, y: int) -> Action:
         """Tap one screen point through ``ui_tap``."""

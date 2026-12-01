@@ -12,6 +12,7 @@ never grows an encoder of its own.
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -288,7 +289,7 @@ class RunTests(unittest.TestCase):
             run.tap_text("Sign in")
             run.stop()
         calls = "\n".join(self.calls())
-        self.assertIn("script:s:tap-text Continue; wait-change 5000", calls)
+        self.assertIn("--arg 'tap-text Continue; wait-change 5000'", calls)
         self.assertIn('tap-text "Sign in"', calls)
 
     def test_sequence_keeps_two_word_selectors_in_one_provider_argument(self):
@@ -301,7 +302,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual("tap-text Settings; wait-change 5000",
                          action.instruction)
         self.assertEqual(2, self.document()["gestures"][0]["steps"])
-        self.assertIn("'script:s:tap-text Settings; wait-change 5000'",
+        self.assertIn("--arg 'tap-text Settings; wait-change 5000'",
                       "\n".join(self.calls()))
 
     def test_tap_text_keeps_a_multi_word_selector_in_one_argument(self):
@@ -313,7 +314,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(1, action.steps)
         self.assertEqual('tap-text "Auto Start Management"',
                          action.instruction)
-        self.assertIn('\'script:s:tap-text "Auto Start Management"\'',
+        self.assertIn('--arg \'tap-text "Auto Start Management"\'',
                       "\n".join(self.calls()))
 
     def test_a_single_word_sequence_still_reaches_the_provider(self):
@@ -324,8 +325,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual(0, action.result)
         self.assertEqual(1, action.steps)
         self.assertEqual("home", action.instruction)
-        self.assertIn("--method ui_sequence --extra script:s:home",
+        self.assertIn("--method ui_sequence --arg home",
                       "\n".join(self.calls()))
+
+    def test_sequence_passes_a_colon_bearing_script_as_one_arg(self):
+        with self.make_run() as run:
+            run.start()
+            script = 'expect contains="2026-12-01T00:22:53Z 275789s info s"'
+            action = run.sequence(script)
+            run.stop()
+        self.assertEqual(0, action.result)
+        calls = "\n".join(self.calls())
+        self.assertIn("--method ui_sequence --arg " + shlex.quote(script),
+                      calls)
+        self.assertNotIn("script:s:" + script, calls)
 
     def test_the_old_unquoted_argv_reproduces_the_phone_failure(self):
         with self.make_run() as run:

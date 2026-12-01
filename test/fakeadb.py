@@ -114,6 +114,11 @@ def extras(args: list[str]) -> dict[str, str]:
             _, _, value = rest.partition(":")
             found[name] = value
             index += 1
+        elif args[index] == "--arg" and index + 1 < len(args):
+            # The provider's positional arg, which carries colons that some
+            # Android `content` builds reject inside an --extra binding.
+            found["arg"] = args[index + 1]
+            index += 1
         index += 1
     return found
 
@@ -253,7 +258,7 @@ def content_call(state: dict, args: list[str]) -> None:
                          revision=state["revision"], n=2))
         return
     if method == "ui_sequence":
-        script = given.get("script", "")
+        script = given.get("script") or given.get("arg", "")
         steps = len([part for part in script.split(";") if part.strip()])
         if "REFUSE" in script:
             reply(400, fields(result=2, state="refused",
