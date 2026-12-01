@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "client"))
 
 from screenstream_client.run import (  # noqa: E402
     Action,
+    DeviceError,
     FrameError,
     GestureError,
     Mark,
@@ -93,6 +94,10 @@ class RunTests(unittest.TestCase):
 
     def document(self):
         return json.loads((self.out / "run.json").read_text(encoding="utf-8"))
+
+    def fake_state(self):
+        return json.loads((self.state / "state.json").read_text(
+            encoding="utf-8"))
 
     def test_start_records_stops_and_writes_the_documented_run(self):
         with self.make_run() as run:
@@ -248,7 +253,9 @@ class RunTests(unittest.TestCase):
         document = self.document()
         self.assertIsNone(document["restore"]["accessibility"])
         calls = "\n".join(self.calls())
-        self.assertNotIn("settings", calls)
+        self.assertNotIn("settings get secure", calls)
+        self.assertNotIn("settings put secure", calls)
+        self.assertNotIn("settings delete secure", calls)
         self.assertNotIn("--method ui_record", calls)
         self.assertNotIn("--method ui_marker", calls)
         self.assertEqual("screen.mp4", document["artifacts"]["mp4"])
@@ -376,6 +383,136 @@ class RunTests(unittest.TestCase):
         self.assertEqual("0.5.1", document["replaced_version"])
         self.assertEqual("0.4.0", document["version"])
         self.assertEqual("stopped", document["state"])
+
+    def test_an_install_timeout_names_the_install_and_the_screen(self):
+        self.init(
+            verifier="1",
+            install_block=True,
+            window=(
+                "mCurrentFocus=Window{abc u0 "
+                "com.example.launcher/com.example.launcher.MainActivity}\n"
+            ),
+            ui_dump=(
+                '<hierarchy rotation="0"><node text="" '
+                'package="com.android.systemui" bounds="[0,0][1440,3200]">'
+                '<node text="Allow USB debugging?" '
+                'package="com.android.systemui" '
+                'bounds="[80,1200][1360,1320]" /></node></hierarchy>\n'
+            ),
+        )
+        run = self.make_run()
+        with self.assertRaises(DeviceError) as caught:
+            run.start()
+        message = str(caught.exception)
+        self.assertIn("install -r", message)
+        self.assertIn(str(self.apk), message)
+        self.assertIn("com.example.launcher", message)
+        self.assertIn("Allow USB debugging?", message)
+        for name in ("install-1-window.txt", "install-1-ui.xml"):
+            self.assertTrue((self.out / name).is_file(), name)
+            self.assertIn(name, message)
+        self.assertFalse((self.out / "install-2-window.txt").exists())
+        self.assertEqual(1, self.fake_state()["install_attempts"])
+        self.assertEqual("1", self.fake_state()["verifier"])
+
+    def test_a_play_protect_dialog_is_tapped_by_text_and_install_retried(self):
+        self.init(
+            verifier="1",
+            install_block=True,
+            window=(
+                "mCurrentFocus=Window{abc u0 "
+                "com.android.vending/com.google.android.finsky.installqueue"
+                ".InstallQueueActivity}\n"
+            ),
+            ui_dump_file=str(HERE / "fixtures" / "play-protect-dialog.xml"),
+        )
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        calls = self.calls()
+        joined = "\n".join(calls)
+        self.assertEqual(2, joined.count(" install -r "))
+        self.assertIn("input tap 360 2464", joined)
+        first = next(i for i, line in enumerate(calls) if " install -r " in line)
+        tap = next(i for i, line in enumerate(calls) if "input tap 360 2464" in line)
+        second = next(i for i, line in enumerate(calls)
+                      if i > first and " install -r " in line)
+        self.assertLess(first, tap)
+        self.assertLess(tap, second)
+        self.assertEqual(2, self.fake_state()["install_attempts"])
+        self.assertTrue(self.fake_state()["dialog_dismissed"])
+        self.assertEqual("1", self.fake_state()["verifier"])
+        for name in ("install-1-window.txt", "install-1-ui.xml"):
+            self.assertTrue((self.out / name).is_file(), name)
+        restore = self.document()["restore"]["play_protect"]
+        self.assertEqual("1", restore["previous"])
+        self.assertTrue(restore["restored"])
+
+    def test_a_normal_install_reads_zeroes_and_restores_the_verifier(self):
+        self.init(verifier="1")
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        calls = self.calls()
+        joined = "\n".join(calls)
+        self.assertEqual(1, joined.count(" install -r "))
+        self.assertEqual(
+            1, joined.count("settings get global verifier_verify_adb_installs"))
+        self.assertEqual(
+            1, joined.count(
+                "settings put global verifier_verify_adb_installs 0"))
+        self.assertEqual(
+            1, joined.count(
+                "settings put global verifier_verify_adb_installs 1"))
+        read = next(i for i, line in enumerate(calls)
+                    if "settings get global verifier_verify_adb_installs"
+                    in line)
+        zero = next(i for i, line in enumerate(calls)
+                    if "settings put global verifier_verify_adb_installs 0"
+                    in line)
+        install = next(i for i, line in enumerate(calls)
+                       if " install -r " in line)
+        restore = next(i for i, line in enumerate(calls)
+                       if "settings put global verifier_verify_adb_installs 1"
+                       in line)
+        self.assertLess(read, zero)
+        self.assertLess(zero, install)
+        self.assertLess(install, restore)
+        self.assertEqual("1", self.fake_state()["verifier"])
+        record = self.document()["restore"]["play_protect"]
+        self.assertEqual("1", record["previous"])
+        self.assertTrue(record["restored"])
+        self.assertEqual("1", record["restored_value"])
+
+    def test_a_failed_install_still_restores_the_verifier(self):
+        self.init(verifier="1", install_fail=True)
+        run = self.make_run()
+        with self.assertRaises(DeviceError) as caught:
+            run.start()
+        self.assertIn("INSTALL_FAILED_INVALID_APK", str(caught.exception))
+        calls = self.calls()
+        install = next(i for i, line in enumerate(calls)
+                       if " install -r " in line)
+        restore = next(i for i, line in enumerate(calls)
+                       if "settings put global verifier_verify_adb_installs 1"
+                       in line)
+        self.assertLess(install, restore)
+        self.assertEqual("1", self.fake_state()["verifier"])
+        record = self.document()["restore"]["play_protect"]
+        self.assertTrue(record["restored"])
+
+    def test_an_unset_verifier_is_left_unset(self):
+        self.init(verifier=None)
+        with self.make_run() as run:
+            run.start()
+            run.stop()
+        self.assertIn(
+            "settings delete global verifier_verify_adb_installs",
+            "\n".join(self.calls()))
+        self.assertIsNone(self.fake_state()["verifier"])
+        record = self.document()["restore"]["play_protect"]
+        self.assertEqual("null", record["previous"])
+        self.assertTrue(record["restored"])
 
     def test_uninstall_removes_only_an_install_the_helper_made(self):
         with self.make_run(uninstall=True) as run:

@@ -77,6 +77,7 @@ import shlex
 import shutil
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -102,6 +103,14 @@ DEFAULT_APK = "out/screenstream-app.apk"
 DEFAULT_SCALE = 2
 
 _ARTIFACT_EXT = {"json": "json", "xml": "xml", "text": "txt"}
+
+#: Play Protect's install-time dialog is device UI, not an adb reply: the
+#: install waits for an answer and only the timeout says anything is wrong.
+_VERIFIER = "verifier_verify_adb_installs"
+_PLAY_PROTECT_PACKAGE = "com.android.vending"
+_PLAY_PROTECT_PROMPT = "Send app for a security check?"
+_PLAY_PROTECT_DISMISS = "Don't send"
+_BOUNDS = re.compile(r"^\[(-?[0-9]+),(-?[0-9]+)\]\[(-?[0-9]+),(-?[0-9]+)\]$")
 
 #: The ``run.json`` contract this client writes and can resume. An older
 #: document without the key is legacy; a newer one is refused by name.
@@ -133,6 +142,10 @@ class PinError(RunError):
 
 class DeviceError(RunError):
     """A device command failed or a control reply reported a failure."""
+
+
+class _CommandTimeout(DeviceError):
+    """An adb command did not finish before the client's timeout."""
 
 
 class GestureError(RunError):
@@ -203,6 +216,18 @@ class FrameRef:
     def file_seconds(self) -> float:
         """The sidecar's exact file time when there is one, else the offset."""
         return self.pts_ms / 1000 if self.pts_ms is not None else self.offset_s
+
+
+@dataclass(frozen=True)
+class _InstallScreen:
+    """The window and hierarchy collected after a stalled install."""
+
+    attempt: int
+    window: str
+    window_path: Path
+    ui: str
+    ui_path: Path
+    problems: tuple[str, ...] = ()
 
 
 def _now() -> str:
@@ -840,7 +865,7 @@ class Run:
         except FileNotFoundError as failed:
             raise DeviceError("cannot run %s: %s" % (shlex.join(argv), failed))
         except subprocess.TimeoutExpired:
-            raise DeviceError("%s timed out" % shlex.join(argv))
+            raise _CommandTimeout("%s timed out" % shlex.join(argv)) from None
 
     def _shell(self, *args: str) -> subprocess.CompletedProcess:
         # `adb shell a b c` does not preserve a, b and c as argv on the device:
@@ -917,6 +942,7 @@ class Run:
             "restore": {
                 "appop": None,
                 "accessibility": None,
+                "play_protect": None,
                 "uninstalled": False,
                 "restored": False,
                 "restored_at": None,
@@ -963,7 +989,49 @@ class Run:
                     % (installed_before, self.version, _result_text(done)))
             self._run["replaced_version"] = installed_before
             self._write_run()
-        done = self._exec("install", "-r", str(self.apk))
+
+        # Play Protect's verifier waits for a tap on a dialog adb cannot see.
+        # Quiet it for the install and put the exact previous value back even
+        # when the install fails; an unset setting is deleted again rather
+        # than left at zero.
+        previous = self._read_verifier()
+        self._run["restore"]["play_protect"] = {
+            "previous": "null" if previous is None else previous,
+            "set": "0",
+            "restored": False,
+            "restored_value": None,
+            "error": None,
+        }
+        self._write_run()
+        failed: BaseException | None = None
+        try:
+            self._write_verifier("0")
+            self._install_pinned(installed_before)
+        except BaseException as raised:  # noqa: BLE001 - restore, then re-raise
+            failed = raised
+            raise
+        finally:
+            try:
+                self._restore_verifier(previous)
+            except DeviceError as restore_failed:
+                if failed is None:
+                    raise
+                self._note_error("restore verifier: %s" % restore_failed)
+
+    def _install_pinned(self, installed_before: str) -> None:
+        argv = ("install", "-r", str(self.apk))
+        try:
+            done = self._exec(*argv)
+        except _CommandTimeout:
+            screen = self._install_screen(1)
+            if not self._tap_play_protect(screen):
+                raise DeviceError(self._install_stalled(argv, screen)) from None
+            try:
+                done = self._exec(*argv)
+            except _CommandTimeout:
+                screen = self._install_screen(2)
+                raise DeviceError(
+                    self._install_stalled(argv, screen)) from None
         if done.returncode != 0:
             raise DeviceError(
                 "the pinned APK did not install%s: %s"
@@ -976,6 +1044,141 @@ class Run:
             raise PinError(
                 "the installed package says versionName=%s, the run pins %s"
                 % (installed or "unknown", self.version))
+
+    def _read_verifier(self) -> str | None:
+        done = self._shell("settings", "get", "global", _VERIFIER)
+        if done.returncode != 0:
+            raise DeviceError(
+                "could not read global %s: %s"
+                % (_VERIFIER, _result_text(done)[-400:]))
+        value = (done.stdout or "").strip()
+        return None if value in ("", "null") else value
+
+    def _write_verifier(self, value: str) -> None:
+        done = self._shell("settings", "put", "global", _VERIFIER, value)
+        if done.returncode != 0:
+            raise DeviceError(
+                "could not set global %s=%s: %s"
+                % (_VERIFIER, value, _result_text(done)[-400:]))
+
+    def _restore_verifier(self, previous: str | None) -> None:
+        record = self._run.get("restore", {}).get("play_protect")
+        try:
+            if previous is None:
+                done = self._shell("settings", "delete", "global", _VERIFIER)
+            else:
+                done = self._shell(
+                    "settings", "put", "global", _VERIFIER, previous)
+            if done.returncode != 0:
+                raise DeviceError(
+                    "could not restore global %s: %s"
+                    % (_VERIFIER, _result_text(done)[-400:]))
+        except DeviceError as failed:
+            if record is not None:
+                record["error"] = str(failed)
+            self._write_run()
+            raise
+        if record is not None:
+            record["restored"] = True
+            record["restored_value"] = (
+                "null" if previous is None else previous)
+        self._write_run()
+
+    def _install_screen(self, attempt: int) -> _InstallScreen:
+        """Collect the window and hierarchy a timed-out install is showing."""
+        self.out.mkdir(parents=True, exist_ok=True)
+        window_path = self.out / ("install-%d-window.txt" % attempt)
+        ui_path = self.out / ("install-%d-ui.xml" % attempt)
+        problems: list[str] = []
+
+        window = ""
+        try:
+            window = _result_text(self._shell("dumpsys", "window"))
+        except DeviceError as failed:
+            problems.append("dumpsys window: %s" % failed)
+        window_path.write_text(
+            window + ("\n" if window else ""), encoding="utf-8")
+
+        remote = "/data/local/tmp/screenstream-install-%d.xml" % attempt
+        ui = ""
+        dumped = None
+        try:
+            dumped = self._shell("uiautomator", "dump", remote)
+            if dumped.returncode != 0:
+                problems.append(
+                    "uiautomator dump: %s" % _result_text(dumped)[-400:])
+            else:
+                pulled = self._exec("pull", remote, str(ui_path))
+                if pulled.returncode != 0 or not ui_path.is_file():
+                    problems.append(
+                        "pull %s: %s"
+                        % (remote, _result_text(pulled)[-400:]))
+                else:
+                    ui = ui_path.read_text(
+                        encoding="utf-8", errors="replace")
+            self._shell("rm", "-f", remote)
+        except DeviceError as failed:
+            problems.append("uiautomator dump: %s" % failed)
+        if ui:
+            ui_path.write_text(ui, encoding="utf-8")
+        elif dumped is not None and "<hierarchy" in (dumped.stdout or ""):
+            # Some adb/device combinations answer on stdout rather than
+            # writing the requested path; keep that hierarchy too.
+            ui = dumped.stdout
+            ui_path.write_text(ui, encoding="utf-8")
+        else:
+            ui_path.write_text(
+                "no uiautomator hierarchy was collected\n", encoding="utf-8")
+        return _InstallScreen(
+            attempt=attempt,
+            window=window,
+            window_path=window_path,
+            ui=ui,
+            ui_path=ui_path,
+            problems=tuple(problems),
+        )
+
+    def _tap_play_protect(self, screen: _InstallScreen) -> bool:
+        """Dismiss the Play Protect prompt by its text-addressed button."""
+        # This dialog belongs to Play Store, not to the app's accessibility
+        # provider, and it is up before the install finishes. The text node in
+        # the dump is the selector; its own bounds decide the point, never a
+        # constant.
+        combined = screen.window + "\n" + screen.ui
+        if _PLAY_PROTECT_PROMPT not in combined:
+            return False
+        if _PLAY_PROTECT_PACKAGE not in combined:
+            return False
+        node = _node_by_text(screen.ui, _PLAY_PROTECT_DISMISS)
+        if node is None:
+            return False
+        point = _node_centre(node)
+        if point is None:
+            return False
+        done = self._shell("input", "tap", str(point[0]), str(point[1]))
+        if done.returncode != 0:
+            raise DeviceError(
+                "could not tap %r on the Play Protect dialog: %s; %s"
+                % (_PLAY_PROTECT_DISMISS, _result_text(done)[-400:],
+                   self._screen_detail(screen)))
+        return True
+
+    def _install_stalled(
+            self, argv: Sequence[str], screen: _InstallScreen) -> str:
+        return "%s timed out; %s" % (
+            shlex.join(self._argv(*argv)), self._screen_detail(screen))
+
+    def _screen_detail(self, screen: _InstallScreen) -> str:
+        focus = _focused_window(screen.window)
+        dialog = _dump_text(screen.ui)
+        detail = (
+            "focused window: %s; dialog text: %s; dumps: %s, %s"
+            % (focus or "no focused window in dumpsys window",
+               dialog or "no dialog text in uiautomator dump",
+               screen.window_path.name, screen.ui_path.name))
+        if screen.problems:
+            detail += "; collection problems: " + "; ".join(screen.problems)
+        return detail
 
     def _enable_appop(self) -> None:
         previous = self._read_appop()
@@ -1348,6 +1551,64 @@ class Run:
 def _version_name(text: str) -> str:
     match = re.search(r"versionName=(\S+)", text or "")
     return match.group(1) if match else ""
+
+
+def _node_by_text(xml: str, label: str) -> ET.Element | None:
+    """The first node whose text or content description is ``label``."""
+    try:
+        root = ET.fromstring(xml or "")
+    except ET.ParseError:
+        return None
+    wanted = label.replace("\u2019", "'")
+    for node in root.iter("node"):
+        for key in ("text", "content-desc"):
+            value = (node.attrib.get(key) or "").strip()
+            if value.replace("\u2019", "'") == wanted:
+                return node
+    return None
+
+
+def _node_centre(node: ET.Element) -> tuple[int, int] | None:
+    """The node's own truncated centre, or ``None`` for malformed bounds."""
+    match = _BOUNDS.match((node.attrib.get("bounds") or "").strip())
+    if match is None:
+        return None
+    x1, y1, x2, y2 = (int(value) for value in match.groups())
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def _dump_text(xml: str) -> str:
+    """The first few text labels in a hierarchy, for an install failure."""
+    try:
+        root = ET.fromstring(xml or "")
+    except ET.ParseError:
+        return ""
+    labels: list[str] = []
+    for node in root.iter("node"):
+        for key in ("text", "content-desc"):
+            value = (node.attrib.get(key) or "").strip()
+            if value and value not in labels:
+                labels.append(value)
+        if len(labels) >= 8:
+            break
+    return " | ".join(labels)[:500]
+
+
+def _focused_window(dumpsys: str) -> str:
+    """The focus line from ``dumpsys window``, or ``""`` when it has none."""
+    for line in (dumpsys or "").splitlines():
+        stripped = line.strip()
+        for marker in ("mCurrentFocus=", "mFocusedWindow=", "mFocusedApp="):
+            index = stripped.find(marker)
+            if index < 0:
+                continue
+            value = stripped[index:]
+            if value.endswith("null"):
+                continue
+            return value[:300]
+    return ""
 
 
 def _appop_mode(text: str, code: int) -> str:

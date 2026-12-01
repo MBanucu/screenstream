@@ -73,6 +73,7 @@ One run is one directory. A consumer reads the same names from every suite:
 | `actions.jsonl` | the gesture log the UI recorder wrote (`start_ns`, `end_ns`, `kind`, `detail`) |
 | `snapshot-NN.json` | one-shot snapshots from `Run.snapshot()` |
 | `frames/<mark>.png` | frames extracted by `Run.mark_frame()` |
+| `install-N-window.txt`, `install-N-ui.xml` | the focused window and uiautomator hierarchy collected when install attempt N times out |
 
 `run.json` has these top-level keys:
 
@@ -88,8 +89,8 @@ objects with `name`, the reply's unchanged `device_ns`, `offset_ns`,
 `offset_ms`, `revision`, `n`, `at`, `note` and the extracted `frame`.
 `gestures` are the control replies for `ui_sequence`, `ui_tap` and `ui_swipe`.
 `artifacts` names the files relative to the run directory, and `restore` holds
-the previous app-op and accessibility values, whether they changed, the values
-read after the restore, and any error.
+the previous app-op, accessibility and install-verifier values, whether they
+changed, the values read after the restore, and any error.
 
 ## Resuming in another process
 
@@ -180,6 +181,17 @@ have the same version. The app is not uninstalled afterwards unless
 `uninstall=True` was asked for and the helper is the one that installed it; a
 suite that shares a phone keeps the app for the next run.
 
+Play Protect can hold that install open behind its "Send app for a security
+check?" dialog, which adb cannot see and therefore only reports as a timeout.
+The install reads `global verifier_verify_adb_installs`, sets it to `0`, and
+puts the exact previous value back in a `finally`; a setting that was unset is
+deleted again rather than left at zero. If an install still times out, the
+helper writes `install-N-window.txt` and `install-N-ui.xml` into the run
+directory. When those show `com.android.vending` and the prompt, it taps the
+**Don't send** node selected by its text (not a fixed point) and retries the
+install once. Any other stall, or a second stall, fails with the install
+command, the focused window and the dialog text in the error.
+
 ## Consent and restore
 
 The helper performs the adb recipe in
@@ -192,7 +204,9 @@ previous values back in `__exit__`:
   so both are recorded and both are restored);
 - `secure enabled_accessibility_services` and `secure accessibility_enabled`,
   including the distinction between `null` (the setting had no value, so it is
-  deleted) and an existing string or `0`.
+  deleted) and an existing string or `0`;
+- `global verifier_verify_adb_installs`, read before the install, set to `0`
+  for it, and put back exactly; an unset value is deleted again.
 
 The restore runs after a normal return, an exception and a `KeyboardInterrupt`.
 `run.json`'s `restore` block says what the previous values were, whether the
@@ -223,17 +237,21 @@ A run made through the helper satisfies the epic's contract
    `actions.jsonl`.
 3. **Actions** — `ui_tap`, `ui_swipe` and `ui_sequence` with selectors
    (`tap-id`, `tap-text`, `wait`, `wait-gone`, `wait-change`, `wait-quiet`).
-   New code does not derive coordinates from a dump and tap them, and does not
-   sleep where an event wait exists. A sequence is sent as one `adb shell`
-   argument: `Run` quotes the command with `shlex.join` and hands adb a single
-   string, so a two-word selector stays one selector instead of becoming two
-   device-shell commands. See [#106](https://github.com/MBanucu/screenstream/issues/106).
+   New gesture code does not derive coordinates from a dump and tap them, and
+   does not sleep where an event wait exists. The install-time Play Protect
+   dialog is the one system-dialog exception: it is outside the app's control
+   provider, so the helper selects its **Don't send** node by text and taps
+   that node's own bounds (see [the pin](#the-pin)). A sequence is sent as one
+   `adb shell` argument: `Run` quotes the command with `shlex.join` and hands
+   adb a single string, so a two-word selector stays one selector instead of
+   becoming two device-shell commands.
+   See [#106](https://github.com/MBanucu/screenstream/issues/106).
 4. **Anchor** — every milestone stores the control reply's `device_ns`; the
    picture is `recording_from_ns + pts`. One clock, no host/device fit.
 5. **Artifacts** — one run directory with the MP4, the UI files, `run.json` and
    the mark-to-frame map, uploaded by CI. A failure links to its frame.
-6. **Restore** — the projection app-op and the accessibility settings go back
-   to their recorded values even when the run fails.
+6. **Restore** — the projection app-op, the accessibility settings and the
+   install verifier go back to their recorded values even when the run fails.
 
 ## What a phone run must show
 
