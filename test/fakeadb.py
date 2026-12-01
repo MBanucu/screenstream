@@ -26,12 +26,24 @@ from pathlib import Path
 PACKAGE = "io.github.mbanucu.screenstream.app"
 BASE_NS = 1_000_000_000_000
 
+
+def appop_key(op: str, uid: bool) -> str | None:
+    """The state key for one app-op, or None when this fake does not model it."""
+    if op == "PROJECT_MEDIA":
+        return "appop_uid" if uid else "appop_package"
+    if op == "ACCESS_RESTRICTED_SETTINGS":
+        return "restricted_uid" if uid else "restricted_package"
+    return None
+
 DEFAULTS = {
     "installed": False,
     "version": "0.4.0",
     "install_version": None,
     "appop_package": "default",
     "appop_uid": "default",
+    "restricted_package": "default",
+    "restricted_uid": "default",
+    "sdk": "35",
     "accessibility_services": None,
     "accessibility_enabled": None,
     "verifier": None,
@@ -362,6 +374,9 @@ def shell(state: dict, args: list[str]) -> int:
     if args[0] == "content":
         content_call(state, args)
         return 0
+    if args[:2] == ["getprop", "ro.build.version.sdk"]:
+        print(state["sdk"])
+        return 0
     if args[:2] == ["pm", "path"]:
         if state["installed"]:
             print("package:/data/app/%s/base.apk" % PACKAGE)
@@ -377,16 +392,23 @@ def shell(state: dict, args: list[str]) -> int:
         return 0
     if args[:2] == ["appops", "get"]:
         uid = "--uid" in args
-        mode = state["appop_uid" if uid else "appop_package"]
+        op = args[-1]
+        key = appop_key(op, uid)
+        if key is None:
+            return 1
+        mode = state[key]
         if mode == "default":
             print("No operations.")
         else:
-            print("PROJECT_MEDIA: %s; time=+1s ago" % mode)
+            print("%s: %s; time=+1s ago" % (op, mode))
         return 0
     if args[:2] == ["appops", "set"]:
         uid = "--uid" in args
-        mode = args[-1]
-        state["appop_uid" if uid else "appop_package"] = mode
+        op, mode = args[-2], args[-1]
+        key = appop_key(op, uid)
+        if key is None:
+            return 1
+        state[key] = mode
         save(state)
         return 0
     if args[:2] == ["dumpsys", "window"]:
@@ -453,6 +475,11 @@ def shell(state: dict, args: list[str]) -> int:
         print("null" if value is None else value)
         return 0
     if args[:3] == ["settings", "put", "secure"]:
+        # Android 13+ accepts the command and silently drops the write while a
+        # sideloaded app is restricted. The client must grant the app-op first;
+        # modelling the drop is what makes that grant part of the tested path.
+        if int(state["sdk"]) >= 33 and state["restricted_package"] != "allow":
+            return 0
         key, value = args[3], args[4]
         if key == "enabled_accessibility_services":
             state["accessibility_services"] = value

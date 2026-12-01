@@ -202,6 +202,9 @@ previous values back in `__exit__`:
 - the `PROJECT_MEDIA` app-op, package and uid modes, read with
   `appops get` and set with `appops set` (the uid mode is what `--uid` writes,
   so both are recorded and both are restored);
+- the `ACCESS_RESTRICTED_SETTINGS` app-op, package and uid modes, set to
+  `allow` before the accessibility settings on API 33+ and restored after them
+  (on API 32 and below the block records `skipped`);
 - `secure enabled_accessibility_services` and `secure accessibility_enabled`,
   including the distinction between `null` (the setting had no value, so it is
   deleted) and an existing string or `0`;

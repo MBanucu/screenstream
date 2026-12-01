@@ -90,6 +90,8 @@ PACKAGE = "io.github.mbanucu.screenstream.app"
 ACTIVITY = PACKAGE + "/io.github.mbanucu.screenstream.ScreenStreamActivity"
 SERVICE = PACKAGE + "/io.github.mbanucu.screenstream.ui.UiService"
 AUTHORITY = "content://io.github.mbanucu.screenstream.control"
+#: Android 13 gates accessibility services of sideloaded apps behind this op.
+RESTRICTED_OP = "ACCESS_RESTRICTED_SETTINGS"
 
 #: The 0.4.0 APK the client speaks. A caller may pass its own path/version/SHA,
 #: but the defaults are a pin, not a suggestion.
@@ -571,6 +573,7 @@ class Run:
             self._restore_appop()
             if self.ui_record:
                 self._restore_accessibility()
+                self._restore_restricted_settings()
             if self.uninstall:
                 self._uninstall()
             self._started = False
@@ -941,6 +944,7 @@ class Run:
             },
             "restore": {
                 "appop": None,
+                "restricted": None,
                 "accessibility": None,
                 "play_protect": None,
                 "uninstalled": False,
@@ -1232,12 +1236,87 @@ class Run:
                  or self._run["restore"]["accessibility"].get("restored", False)))
         self._write_run()
 
+    def _enable_restricted_settings(self) -> None:
+        record = {
+            "previous": None,
+            "set": "allow",
+            "skipped": None,
+            "restored": False,
+            "restored_values": None,
+            "error": None,
+        }
+        self._run["restore"]["restricted"] = record
+        sdk = self._sdk_level()
+        if sdk is not None and sdk < 33:
+            record["skipped"] = "API %d has no restricted settings" % sdk
+            self._write_run()
+            return
+        record["previous"] = self._read_restricted_settings()
+        self._write_run()
+        for args in (("--uid", PACKAGE, RESTRICTED_OP, "allow"),
+                     (PACKAGE, RESTRICTED_OP, "allow")):
+            done = self._shell("appops", "set", *args)
+            if done.returncode != 0:
+                raise DeviceError(
+                    "could not allow restricted settings for the accessibility "
+                    "service: %s" % _result_text(done))
+        self._write_run()
+
+    def _read_restricted_settings(self) -> dict[str, str]:
+        def one(args: Sequence[str]) -> str:
+            done = self._shell("appops", "get", *args)
+            return _appop_mode(_result_text(done), done.returncode, RESTRICTED_OP)
+        return {
+            "package": one((PACKAGE, RESTRICTED_OP)),
+            "uid": one(("--uid", PACKAGE, RESTRICTED_OP)),
+        }
+
+    def _restore_restricted_settings(self) -> None:
+        record = self._run.get("restore", {}).get("restricted")
+        if not record:
+            return
+        if record.get("skipped"):
+            record["restored"] = True
+            self._write_run()
+            return
+        failures = []
+        for target, mode in (record.get("previous") or {}).items():
+            wanted = mode if mode != "unknown" else "default"
+            if target == "uid":
+                done = self._shell("appops", "set", "--uid", PACKAGE,
+                                   RESTRICTED_OP, wanted)
+            else:
+                done = self._shell("appops", "set", PACKAGE,
+                                   RESTRICTED_OP, wanted)
+            if done.returncode != 0:
+                failures.append(_result_text(done))
+        record["restored_values"] = self._read_restricted_settings()
+        record["restored"] = not failures
+        record["error"] = "; ".join(failures) if failures else None
+        self._run["restore"]["restored"] = (
+            record["restored"]
+            and (self._run["restore"].get("appop") is None
+                 or self._run["restore"]["appop"].get("restored", False))
+            and (self._run["restore"].get("accessibility") is None
+                 or self._run["restore"]["accessibility"].get("restored", False)))
+        self._write_run()
+
+    def _sdk_level(self) -> int | None:
+        done = self._shell("getprop", "ro.build.version.sdk")
+        text = (done.stdout or "").strip()
+        return int(text) if text.isdigit() else None
+
     def _setting(self, name: str) -> str:
         done = self._shell("settings", "get", "secure", name)
         text = (done.stdout or "").strip()
         return text if text else "null"
 
     def _enable_accessibility(self) -> None:
+        # Android 13+ silently drops the service write when a sideloaded app is
+        # still under restricted settings. Grant the app-op first; the write is
+        # verified below so a device that ignores it says why, not "ui=off"
+        # after twenty seconds.
+        self._enable_restricted_settings()
         previous = {
             "enabled_accessibility_services": self._setting(
                 "enabled_accessibility_services"),
@@ -1263,6 +1342,14 @@ class Run:
             self._setting_put("accessibility_enabled", "1")
             self._run["restore"]["accessibility"]["changed"] = True
         self._write_run()
+        services = self._setting("enabled_accessibility_services")
+        enabled = self._setting("accessibility_enabled")
+        if SERVICE not in services.split(":") or enabled != "1":
+            raise DeviceError(
+                "the system did not keep the accessibility settings "
+                "(enabled_accessibility_services=%r, accessibility_enabled=%r); "
+                "on Android 13+ a sideloaded app needs %s=allow"
+                % (services, enabled, RESTRICTED_OP))
         self._wait_ui()
 
     def _setting_put(self, name: str, value: str) -> None:
@@ -1611,10 +1698,10 @@ def _focused_window(dumpsys: str) -> str:
     return ""
 
 
-def _appop_mode(text: str, code: int) -> str:
+def _appop_mode(text: str, code: int, op: str = "PROJECT_MEDIA") -> str:
     if code != 0:
         return "unknown"
-    match = re.search(r"PROJECT_MEDIA:\s*([A-Za-z_]+)", text or "")
+    match = re.search(r"%s:\s*([A-Za-z_]+)" % re.escape(op), text or "")
     if match:
         return match.group(1).lower()
     if "No operations" in (text or ""):
