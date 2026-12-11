@@ -1,27 +1,28 @@
 # screenstream
 
-![A phone screen received as raw frames: Termux running top, with the extra-keys row and a list of processes; no status bar or notification](docs/images/stream-hero.png)
+![The screenstream app: state streaming, 1440x3200, port 7100, Start and Stop, Record and Stop recording, the half-size box, and the UI stream's accessibility grant](docs/images/app-ui.png)
 
-Those are pixels a consumer received over the socket, written to PNG without an
-encoder on the phone:
+The app, with a capture running.
 
-```console
-$ screenstream-stream --port 41963 --seconds 8 --frames-dir out/stream
-stream: attached to 127.0.0.1:41963
-frame      8  720x1600  stride 2880     4.6 MB  ts 260874333344086 ns  (+0.0 ms)
-frame      9  720x1600  stride 2880     4.6 MB  ts 260877339461933 ns  (+3006.1 ms)
-frame     10  720x1600  stride 2880     4.6 MB  ts 260880355044471 ns  (+3015.6 ms)
-stream: 3 frame(s) over 6.0 s of screen time, numbers 8..10, gaps 3006.1..3015.6 ms
-```
+**Seeing what an Android phone's screen does, frame by frame, from outside the
+phone is awkward.** `screencap` is a round trip per picture, `screenrecord` writes
+a video somebody then has to decode, and a MediaProjection is normally visible only
+to the app that holds it. screenstream puts the display on a local TCP port as raw
+frames, shipped two ways from the same sources: an app you install and drive over
+adb, and a library an app or a test framework embeds.
 
-The phone's screen as **raw frames on a local port** — shipped two ways from the
-same sources: an app you install and drive over adb, and a library an app or a
-test framework embeds.
-
-Not a recording: images come from the compositor as RGBA_8888, straight out of an
-`ImageReader`, and go onto the wire without an encoder or a container. Nothing is
-remuxed, nothing is keyframed, so a consumer gets the frame the screen showed, not
-a picture of it.
+- **Raw, not a recording.** Frames come from the compositor as RGBA_8888, straight
+  out of an `ImageReader`, and go onto the wire with no encoder and no container —
+  nothing is remuxed, nothing is keyframed.
+- **Only when the screen changes.** One message per compositor frame, at the rate
+  the display actually changes; a still screen sends nothing.
+- **Named in device time.** Every frame carries the device presentation time in
+  nanoseconds on the elapsed clock, so it lines up with `dumpsys` and
+  `screenrecord`.
+- **One capture, many consumers.** Any number of readers attach to the port and
+  share the same frame buffers rather than each getting a copy.
+- **Two surfaces, one source.** The APK and the AAR are built from the same code;
+  an in-process consumer can `subscribe` without a socket at all.
 
 | | |
 |---|---|
