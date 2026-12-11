@@ -86,7 +86,7 @@ jobs:
       tag: ${{ steps.identity.outputs.tag }}
       version: ${{ steps.identity.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'push' && github.ref || (inputs.target == 'verify' && github.sha || format('refs/tags/{0}', inputs.tag)) }}
           # The provenance checks walk history; a shallow checkout cannot.
@@ -247,7 +247,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       EMULATOR_OUT: ${{ github.workspace }}/out/emulator-verify
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -263,11 +263,11 @@ jobs:
               ;;
           esac
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -276,7 +276,7 @@ jobs:
       # a repository 429. Keep the Gradle home between runs; a tag run only
       # reads the default branch's cache, because a tag's own cache is never
       # reused by a later branch build.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5.0.2
         with:
           cache-read-only: ${{ github.ref_type == 'tag' }}
 
@@ -482,11 +482,11 @@ jobs:
     # job that runs the release workflow on the release ref can read them.
     environment: maven
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -495,7 +495,7 @@ jobs:
       # a repository 429. Keep the Gradle home between runs; a tag run only
       # reads the default branch's cache, because a tag's own cache is never
       # reused by a later branch build.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5.0.2
         with:
           cache-read-only: ${{ github.ref_type == 'tag' }}
 
@@ -654,7 +654,7 @@ jobs:
       # A re-run of an already-published version exits before building, so there
       # is no new bundle to keep; that is not a failure.
       - name: Keep the signed Maven bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: maven-bundles
           path: out/*-bundle.zip
@@ -726,7 +726,7 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the AARs for the release page
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: maven-artifacts
           path: release-assets/
@@ -755,11 +755,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -799,7 +799,7 @@ jobs:
       # place a user can get the APK, the AARs and the client together.
       - name: Keep the client distribution
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: client-dist
           path: dist/*
@@ -823,11 +823,11 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -1063,15 +1063,15 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       EMULATOR_OUT: ${{ github.workspace }}/out/emulator-release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -1179,7 +1179,7 @@ jobs:
       # fail, and what it failed on has to be inspectable.
       - name: Upload the emulator artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: emulator-release-${{ github.run_id }}
           path: out/emulator-release/
@@ -1204,18 +1204,18 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
       - name: Download the built AARs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: maven-artifacts
           path: assets
 
       - name: Download the client distribution
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: client-dist
           path: assets
@@ -1264,7 +1264,7 @@ jobs:
           cat "assets/screenstream-$VERSION-checksums.txt" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Attest the APK, AARs and wheel
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             assets/screenstream-${{ needs.prepare.outputs.version }}.apk
@@ -1308,7 +1308,7 @@ jobs:
       # The tree is an input of the verification, not a convenience: the steps
       # read release/keystore.sha256, tools/versions.py and the client's
       # pyproject, and `gh release view`/`download` need a repository to name.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
@@ -1449,7 +1449,7 @@ jobs:
             echo "- screenstream-stream, screenstream-fmp4 and screenstream-ui answered --help"
           } >>"$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -1554,7 +1554,7 @@ jobs:
       # `gh release view/edit` name a repository through git unless told
       # otherwise; the tree is the cheap way to give them one, and it keeps
       # every job in this workflow uniform.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 

@@ -385,7 +385,7 @@ class ReleaseAssetTests(unittest.TestCase):
         body = job_body("assets")
         flat = body.index("The downloaded assets are flat")
         sbom = body.index("tools/sbom.py")
-        attest = body.index("actions/attest-build-provenance@v2")
+        attest = body.index("actions/attest-build-provenance@v4")
         upload = body.index('gh release upload "$TAG" "${files[@]}" --clobber')
         self.assertLess(flat, sbom)
         self.assertLess(flat, attest)
@@ -395,7 +395,7 @@ class ReleaseAssetTests(unittest.TestCase):
 
     def test_provenance_is_attested_for_the_apk_aars_and_wheel(self):
         body = job_body("assets")
-        self.assertIn("actions/attest-build-provenance@v2", body)
+        self.assertIn("actions/attest-build-provenance@v4", body)
         self.assertIn("id-token: write", body)
         self.assertIn("attestations: write", body)
         for pattern in (".apk", "screenstream-${{ needs.prepare.outputs.version }}.aar",
@@ -552,7 +552,7 @@ class FinishDispatchTests(unittest.TestCase):
 
     def test_verify_checks_out_the_tree_it_verifies(self):
         job = job_body("verify")
-        checkout = job.index("uses: actions/checkout@v4")
+        checkout = job.index("uses: actions/checkout@v7")
         first_step = job.index("- name: The draft has the expected assets")
         self.assertLess(checkout, first_step,
                         "verify reads release/keystore.sha256 and tools/versions.py "
@@ -772,7 +772,7 @@ class GradleDependencyCacheTests(unittest.TestCase):
 
     def test_every_job_that_runs_gradle_sets_up_its_cache(self):
         for job in GRADLE_JOBS:
-            self.assertIn("gradle/actions/setup-gradle@v4", job_body(job),
+            self.assertIn("gradle/actions/setup-gradle@v5.0.2", job_body(job),
                           "%s resolves the AGP tree and needs a warm cache" % job)
         for job in ("apk", "pypi", "emulator", "assets", "verify"):
             self.assertNotIn("gradle/actions/setup-gradle", job_body(job),
@@ -785,10 +785,10 @@ class GradleDependencyCacheTests(unittest.TestCase):
 
     def test_the_setup_precedes_the_gradle_invocation(self):
         verify_only = job_body("verify-only")
-        self.assertLess(verify_only.index("gradle/actions/setup-gradle@v4"),
+        self.assertLess(verify_only.index("gradle/actions/setup-gradle@v5.0.2"),
                         verify_only.index("./gradlew"))
         maven = job_body("maven-central")
-        self.assertLess(maven.index("gradle/actions/setup-gradle@v4"),
+        self.assertLess(maven.index("gradle/actions/setup-gradle@v5.0.2"),
                         maven.index("name: Publish"))
 
     def test_the_gradle_resolve_retries_429_and_503_and_nothing_else(self):
