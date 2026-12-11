@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # v6 moves Gradle's caching to a proprietary component under Gradle's
+      # Terms of Use; taking it is a licensing decision, not maintenance.
+      - dependency-name: "gradle/actions"
+        update-types: ["version-update:semver-major"]

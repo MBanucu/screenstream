@@ -18,18 +18,18 @@ jobs:
     name: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The wrapper JAR and its distribution URL are the build's trust anchor:
       # this checks the JAR against Gradle's published checksums, and
       # gradle-wrapper.properties pins distributionSha256Sum as well.
-      - uses: gradle/actions/wrapper-validation@v4
+      - uses: gradle/actions/wrapper-validation@v5.0.2
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -76,7 +76,7 @@ jobs:
       - name: build.sh
         run: bash build.sh
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5.0.2
       - name: gradle
         run: ./gradlew --no-daemon checkBuildEnv :assembleRelease :android-control-surface:assembleRelease :android-control-surface:test
 
@@ -126,12 +126,13 @@ jobs:
   # runner without making every PR wait for one. Set the repository variable
   # TERMUX_RUNNER=true (Settings -> Variables) once such a runner is registered
   # with the labels self-hosted and termux; until then this job is skipped, and
-  # tools/termux-build.sh is the documented on-device smoke build.
+  # tools/termux-build.sh is the documented on-device smoke build. The actions
+  # below are the v5+ line, which needs a runner of 2.327.1 or newer.
   termux:
     name: termux smoke build
     if: vars.TERMUX_RUNNER == 'true'
     runs-on: [self-hosted, termux]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: check the environment and assembleRelease
         run: tools/termux-build.sh

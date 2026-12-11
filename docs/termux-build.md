@@ -218,7 +218,7 @@ distributionSha256Sum=971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab195288099
 ```
 
 That hash was computed from the downloaded `gradle-9.9.2-bin.zip` and matched
-`services.gradle.org`'s published `.sha256`. `gradle/actions/wrapper-validation@v4`
+`services.gradle.org`'s published `.sha256`. `gradle/actions/wrapper-validation@v5.0.2`
 in CI checks the checked-in `gradle-wrapper.jar` against Gradle's published
 checksums, so neither half of the wrapper can change silently.
 
