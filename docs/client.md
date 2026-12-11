@@ -70,6 +70,23 @@ takes `--host`, `--port`, `--frames`, `--seconds`, `--frames-dir`/`--png` and
 `--out`. `python3 client/stream.py` and `python3 client/fmp4.py` remain thin
 wrappers over the same code.
 
+Attached to a 720x1600 capture started at half size, it prints one line per
+frame:
+
+```console
+$ screenstream-stream --port 41963 --seconds 8 --frames-dir out/stream
+stream: attached to 127.0.0.1:41963
+frame      8  720x1600  stride 2880     4.6 MB  ts 260874333344086 ns  (+0.0 ms)
+frame      9  720x1600  stride 2880     4.6 MB  ts 260877339461933 ns  (+3006.1 ms)
+frame     10  720x1600  stride 2880     4.6 MB  ts 260880355044471 ns  (+3015.6 ms)
+stream: 3 frame(s) over 6.0 s of screen time, numbers 8..10, gaps 3006.1..3015.6 ms
+```
+
+Those are pixels a consumer received over the socket, written to PNG without an
+encoder on the phone:
+
+![A phone screen received as raw frames: Termux running top, with the extra-keys row and a list of processes; no status bar or notification](images/stream-hero.png)
+
 As a library:
 
 ```python

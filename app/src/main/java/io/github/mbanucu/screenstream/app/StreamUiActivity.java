@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
@@ -17,6 +18,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.WindowInsetsController;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -79,7 +81,24 @@ public final class StreamUiActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(buildLayout());
+        // The title is the layout's, not an action bar's: the app targets API
+        // 35, so the window is laid out edge to edge and an action bar would
+        // sit on top of the first lines instead of above them.
+        if (getActionBar() != null) {
+            getActionBar().hide();
+        }
+        ScrollView root = buildLayout();
+        setContentView(root);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // From 35 the window is edge to edge, so the layout starts under the
+            // system bars; earlier releases inset it themselves.
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                view.setPadding(0, insets.getSystemWindowInsetTop(),
+                        0, insets.getSystemWindowInsetBottom());
+                return insets;
+            });
+        }
+        styleSystemBars();
 
         start.setOnClickListener(view -> ask());
         stop.setOnClickListener(view -> {
@@ -280,6 +299,26 @@ public final class StreamUiActivity extends Activity {
         } catch (ActivityNotFoundException e) {
             recordingPath.setText("This device has no accessibility settings screen.");
         }
+    }
+
+    /**
+     * The bars are transparent on Android 15 and sit over the window's light
+     * background, so their icons have to be dark; on older releases the theme
+     * draws them dark and the default light icons are right.
+     */
+    private void styleSystemBars() {
+        boolean night = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        if (Build.VERSION.SDK_INT < 35 || night) {
+            return;
+        }
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller == null) {
+            return;
+        }
+        int appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        controller.setSystemBarsAppearance(appearance, appearance);
     }
 
     /**
