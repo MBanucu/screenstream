@@ -17,17 +17,17 @@ consumer adds **no declarations of its own** — the permissions, the service an
 the activity all come with the dependency.
 
 ```bash
-bash build.sh    # out/screenstream-0.6.2.aar (+ .jar, sources, javadoc, .pom)
-                 # and the dependency, out/android-control-surface-0.6.2.*
+bash build.sh    # out/screenstream-0.6.3.aar (+ .jar, sources, javadoc, .pom)
+                 # and the dependency, out/android-control-surface-0.6.3.*
 ```
 
 ```kotlin
 // build.gradle.kts of the consuming app
 android { ... }
 dependencies {
-    implementation(files("libs/screenstream-0.6.2.aar"))
+    implementation(files("libs/screenstream-0.6.3.aar"))
     // or from Maven Central, which resolves the AAR on its own since 0.2.0:
-    //   implementation("io.github.mbanucu:screenstream:0.6.2")
+    //   implementation("io.github.mbanucu:screenstream:0.6.3")
 }
 ```
 
@@ -122,7 +122,7 @@ app gets the same gate and reply format without copying screenstream's provider:
 
 ```kotlin
 dependencies {
-    implementation("io.github.mbanucu:android-control-surface:0.6.2")
+    implementation("io.github.mbanucu:android-control-surface:0.6.3")
     // or, from a checkout, build it with: bash build.sh control-surface
 }
 ```
