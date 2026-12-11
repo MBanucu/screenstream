@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "screenstream-client"
-version = "0.6.2"
+version = "0.6.3"
 description = "Read the screenstream app's raw RGBA frames and encoded fragmented MP4."
 readme = "README.md"
 requires-python = ">=3.9"
